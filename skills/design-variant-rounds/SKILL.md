@@ -113,10 +113,12 @@ digraph engine {
 3 정독 순서(절대경로): seed.md → brief-<slot>.md → standards.md → references 4개
 4 백지 신축: 다른 슬롯 폴더·현행 구현 열지 않음 · 산출 = <slot>/index.html · <body data-slot>
 5 살아 있는 화면: 실동작 ①~⑨ · 상태 N개 · 전이가 같은 파일 안에서 실동작
-6 자가 검사: check.py PASS · node scripts/detect.mjs --json --no-config <file>(무시 목록 적용) · 모션 표
+6 자가 검사: check.py PASS · node <skill>/scripts/detect.mjs --json --no-config <file>(무시 목록 적용) · 모션 표
 7 v1 착지 → 착지 보고 → review-<slot>-v1.md 생기면 읽고 v2 → 완료 보고(논제 · 시그니처 · 실동작 자가 체크 · 못 지킨 계약과 이유) → 턴을 끝내고 후속 메시지를 기다린다
 8 git 금지 · 다른 파일 생성 금지(<slot>/_wip/ 만)
 ```
+
+`<skill>`은 이 SKILL.md가 있는 폴더의 절대경로다. 워커는 무대에서 돌아 상대 경로 `scripts/`·`references/`가 없으니, 코디가 task spec에 풀어 적는다(3번 정독 순서의 references도 같다).
 
 **기동은 어댑터의 명령으로.** 어느 어댑터든 다음 넷은 같다.
 
@@ -127,7 +129,7 @@ digraph engine {
 
 ## Phase 3 — 수령 판정 (하나라도 실패 = 반려)
 
-1. **기계 검사**(R1 세트, 이후 라운드에도 이것만): 외부 요청 0 · 크롬 블록 해시 · 어휘·금지 문구 · `node scripts/detect.mjs --json --no-config <file>`(무시 목록 적용, 매치를 읽고 판정) · 모션 grep(`references/motion-decisions.md` 코디 절).
+1. **기계 검사**(R1 세트, 이후 라운드에도 이것만): 외부 요청 0 · 크롬 블록 해시 · 어휘·금지 문구 · `node <skill>/scripts/detect.mjs --json --no-config <file>`(무시 목록 적용, 매치를 읽고 판정) · 모션 grep(`references/motion-decisions.md` 코디 절).
 2. **렌더 실측**: 스크린샷(어댑터 §실측) → 직접 눈으로. 엣지 상태 화면 포함.
 3. **동작 실측**: 핵심 클릭 5~7개를 브라우저 스크립트로 실행, 전/후를 시각으로. 계측이 눈보다 정확한 항목은 계측.
 4. **리뷰 문서**: `references/review-template.md` 그대로. 강점 2~3(동결 후보) · 우선 이슈 3~5(P0~P3, 해로움 한 줄) · v2 요구 ≤5. 조형 지시 없음.

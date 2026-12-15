@@ -128,4 +128,4 @@ CI runs the same command on every push and pull request. Contributing? Start wit
 ## License
 
 [MIT](LICENSE) © 지오현 (jihkyuo). Vendored extracts keep their original licenses; the
-full texts are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+full texts ship inside each skill folder as `LICENSES.md` (index: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)).

@@ -20,6 +20,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   saturating swap until another session's test run could not finish. Not yet evaluated
   against the previous snapshot; evaluate before tagging.
 
+### Fixed
+
+- **Licenses travel with each skill.** The full license texts moved from the root
+  `THIRD_PARTY_LICENSES.md` into `skills/design-variant-rounds/LICENSES.md` and
+  `skills/orca-handoff/LICENSES.md` (each also carries this repository's MIT text); the root
+  file is now an index. A skill is installed and redistributed as one folder (`npx skills add`,
+  internal skill libraries), and the folder alone carried no Apache-2.0/MIT text.
+  `scripts/validate.py` now checks each `NOTICE.md` against the `LICENSES.md` beside it.
+- **`design-variant-rounds` — gstack attribution.** `round-rules.md` cites the gstack
+  `design-shotgun` anti-convergence directive, but the source had no owner/commit, so the
+  validator skipped it and no MIT text was shipped. Now pinned as `garrytan/gstack@0d1bd56`
+  with its license. The other "see repo LICENSE" rows in `NOTICE.md` name the license.
+- **`design-variant-rounds` — detector path.** The worker self-check and coordinator machine
+  check ran `node scripts/detect.mjs`, a path relative to the skill folder, while workers run
+  in the stage. They now use `<skill>/scripts/detect.mjs`, which the coordinator expands to the
+  absolute path in the task spec.
+- **`design-variant-rounds` — compare page.** `?v=` is accepted only when it names a slot in
+  `SLOTS`; any other value (an external URL) falls back to the first slot.
+
 ## [0.1.4] - 2026-09-03
 
 ### Changed

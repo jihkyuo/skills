@@ -6,7 +6,7 @@ Checks:
      non-empty `description`; the frontmatter block is at most 1024 characters (Agent Skills spec)
   2. every `references/<file>.md` a SKILL.md mentions exists next to it
   3. every source row in a skill's NOTICE.md table names a repository that appears as a heading in
-     the root THIRD_PARTY_LICENSES.md
+     the same skill's LICENSES.md
   4. the vendored detector runs on tests/fixtures/smoke.html and prints a JSON array
 """
 from __future__ import annotations
@@ -102,13 +102,14 @@ def check_references() -> None:
 
 def check_provenance() -> None:
     print("provenance")
-    third = ROOT / "THIRD_PARTY_LICENSES.md"
-    if not third.exists():
-        fail("THIRD_PARTY_LICENSES.md missing")
-        return
-    headings = re.findall(r"^## (https://github\.com/[^\s@]+)", third.read_text(encoding="utf-8"), re.M)
-    known = {h.rstrip("/") for h in headings}
     for notice in sorted(SKILLS.glob("*/NOTICE.md")):
+        # license texts ship inside the skill folder: a skill is installed and redistributed alone
+        lic = notice.parent / "LICENSES.md"
+        if not lic.exists():
+            fail(f"{notice.parent.name}/LICENSES.md missing (NOTICE.md lists vendored sources)")
+            continue
+        headings = re.findall(r"^## (https://github\.com/[^\s@]+)", lic.read_text(encoding="utf-8"), re.M)
+        known = {h.rstrip("/") for h in headings}
         text = notice.read_text(encoding="utf-8")
         sources = set()
         for row in text.splitlines():
@@ -122,7 +123,7 @@ def check_provenance() -> None:
                     sources.add(repo)
         missing = sorted(s for s in sources if f"https://github.com/{s}" not in known)
         if missing:
-            fail(f"{notice.parent.name}/NOTICE.md sources without license text: {', '.join(missing)}")
+            fail(f"{notice.parent.name}/NOTICE.md sources without license text in LICENSES.md: {', '.join(missing)}")
         else:
             ok(f"{notice.parent.name}/NOTICE.md ({len(sources)} sources covered)")
 

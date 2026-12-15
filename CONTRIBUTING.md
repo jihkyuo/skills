@@ -8,7 +8,8 @@ A change that breaks one of these is a regression, however useful it looks:
 
 1. **Extract, don't invoke.** When a skill needs a rule from another public skill, it
    vendors the exact section into `references/` with the source repo, commit, and
-   license in a `NOTICE.md`, and the license text in `THIRD_PARTY_LICENSES.md`. It never
+   license in a `NOTICE.md`, and the license text in `LICENSES.md` in the same skill folder (a skill
+   is installed and redistributed on its own, so its licenses must travel with it). It never
    tells the agent to load the other skill wholesale. Whole-skill loads bring
    contradictory directives, interactive gates that stall inside worker loops, and
    ten times the context for the same effect.
@@ -31,7 +32,7 @@ python3 scripts/validate.py
 
 This is what CI runs: frontmatter validity for every `skills/*/SKILL.md`, existence of
 every referenced `references/*.md`, provenance consistency between each skill's
-`NOTICE.md` and the root `THIRD_PARTY_LICENSES.md`, and a smoke test of the vendored
+`NOTICE.md` and its `LICENSES.md`, and a smoke test of the vendored
 detector. It needs only Python 3 and Node.
 
 To run a skill's evals, follow the loop described in
@@ -44,7 +45,7 @@ To run a skill's evals, follow the loop described in
 - If you change a skill's behavior, re-run its evals and paste the before/after pass
   counts in the PR description.
 - If you re-vendor an extract, bump the commit in the skill's `NOTICE.md` and refresh
-  the license text in `THIRD_PARTY_LICENSES.md` in the same PR.
+  the license text in the skill's `LICENSES.md` in the same PR.
 - Bump `plugin.json`/`marketplace.json` versions and add a `CHANGELOG.md` entry with the
   change; tags follow the version.
 

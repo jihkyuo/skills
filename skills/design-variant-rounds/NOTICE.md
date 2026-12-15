@@ -9,12 +9,14 @@
 | references/brief-template.md | pbakaus/impeccable `reference/shape.md` §Phase 3 | 5a7e283 | Apache-2.0 | 발췌·번역 |
 | references/review-template.md | pbakaus/impeccable `reference/critique.md` 휴리스틱·인지부하·P0~P3 | 5a7e283 | Apache-2.0 | 발췌·번역 |
 | references/feedback-translation.md | pbakaus/impeccable `reference/polish.md` · `distill.md` · `quieter.md` · `bolder.md` | 5a7e283 | Apache-2.0 | 발췌·번역 |
-| references/motion-decisions.md | emilkowalski/skills `skills/animate` · `review-animations` · `emil-design-eng` | d23d7f8 (2026-08-21) | 레포 LICENSE 참조 | 발췌(표·값 원문) |
-| references/round-rules.md | jakubkrehel/skills `skills/variant` · emilkowalski/skills `skills/prototype` · mattpocock/skills `skills/engineering/prototype/UI.md` · gstack `design-shotgun` 반수렴 지시문 | 267330e · d23d7f8 · 6654f6b | 레포 LICENSE / MIT | 합본·번역 |
-| references/thesis-divergence.md | anthropics/knowledge-work-plugins `product-management/skills/product-brainstorming` | f30dc63 (2026-09-02) | 레포 LICENSE 참조 | 발췌·번역 |
-| references/decision-record.md | owl-listener/designer-skills `designer-toolkit/skills/design-rationale` | 20e34c4 (2026-08-08) | 레포 LICENSE 참조 | 발췌·번역 |
+| references/motion-decisions.md | emilkowalski/skills `skills/animate` · `review-animations` · `emil-design-eng` | d23d7f8 (2026-08-21) | MIT | 발췌(표·값 원문) |
+| references/round-rules.md | jakubkrehel/skills `skills/variant` · emilkowalski/skills `skills/prototype` · mattpocock/skills `skills/engineering/prototype/UI.md` · garrytan/gstack `design-shotgun` 반수렴 지시문 | 267330e · d23d7f8 · 6654f6b · 0d1bd56 | MIT | 합본·번역 |
+| references/thesis-divergence.md | anthropics/knowledge-work-plugins `product-management/skills/product-brainstorming` | f30dc63 (2026-09-02) | Apache-2.0 | 발췌·번역 |
+| references/decision-record.md | owl-listener/designer-skills `designer-toolkit/skills/design-rationale` | 20e34c4 (2026-08-08) | MIT | 발췌·번역 |
 | scripts/detect.mjs · scripts/detector/ · scripts/lib/ · scripts/data/ | pbakaus/impeccable `plugin/skills/impeccable/scripts/` | 5a7e283 | Apache-2.0 | 복제(결정론 검출기 61규칙) |
 
 검출기는 `htmlparser2 css-select css-tree domutils`가 없으면 정규식 모드로 내려간다(경고 배너 출력, 과소 검출). 정밀 모드가 필요하면 `scripts/`에서 `npm i htmlparser2 css-select css-tree domutils`.
 
-원본 갱신은 커밋을 새로 고정하고 이 표를 갱신한다. 원본을 전역 설치하지 않는다.
+라이선스 전문은 같은 폴더의 [LICENSES.md](LICENSES.md)에 있다.
+
+원본 갱신은 커밋을 새로 고정하고 이 표와 LICENSES.md를 갱신한다. 원본을 전역 설치하지 않는다.
