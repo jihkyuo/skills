@@ -59,7 +59,7 @@
   rf.addEventListener('click', () => load(current()));
   dock.appendChild(rf);
 
-  function current(){ return new URLSearchParams(location.search).get('v') || SLOTS[0].dir; }
+  function current(){ const v = new URLSearchParams(location.search).get('v'); return SLOTS.some(s => s.dir === v) ? v : SLOTS[0].dir; }   // 슬롯 목록 밖 값(외부 주소 등)은 첫 슬롯으로
   function load(v){
     frame.src = v + '/index.html?t=' + Date.now();           // 캐시 우회
     dock.querySelectorAll('button[data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === v));

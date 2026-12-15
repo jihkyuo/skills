@@ -1,4 +1,4 @@
-<!-- 출처(합본): jakubkrehel/skills@267330e variant/SKILL.md · emilkowalski/skills@d23d7f8 prototype/SKILL.md · mattpocock/skills@6654f6b engineering/prototype/UI.md · gstack design-shotgun «anti-convergence directive». 세 스킬이 같은 규칙을 다른 말로 쓰고 있어 한 벌로 합쳤다. -->
+<!-- 출처(합본): jakubkrehel/skills@267330e variant/SKILL.md · emilkowalski/skills@d23d7f8 prototype/SKILL.md · mattpocock/skills@6654f6b engineering/prototype/UI.md · garrytan/gstack@0d1bd56 design-shotgun/SKILL.md «Anti-convergence directive». 세 스킬이 같은 규칙을 다른 말로 쓰고 있어 한 벌로 합쳤다. -->
 
 # 라운드 규칙 — 변형이 «다른 답»이 되게 하는 조건
 

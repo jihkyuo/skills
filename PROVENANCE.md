@@ -16,7 +16,7 @@ repository (MIT, see [LICENSE](LICENSE)).
 `skills/design-variant-rounds/references/` carries sections extracted from public skills.
 Each file names its source repository, path, commit, and license in a comment on its
 first line, and the skill's [`NOTICE.md`](skills/design-variant-rounds/NOTICE.md) tabulates
-them. Full license texts are in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
+them. Full license texts ship in the same folder as [`LICENSES.md`](skills/design-variant-rounds/LICENSES.md), so a skill installed or redistributed on its own still carries them.
 `skills/orca-handoff/references/handoff-doc.md` carries the five handoff-document rules of
 mattpocock/skills (`skills/productivity/handoff`), translated, with its own
 [`NOTICE.md`](skills/orca-handoff/NOTICE.md).
@@ -25,7 +25,7 @@ mattpocock/skills (`skills/productivity/handoff`), translated, with its own
 |---|---|---|
 | pbakaus/impeccable | craft floor, Operate-mode guidance, brief template, critique scoring, feedback procedures | Apache-2.0 |
 | emilkowalski/skills | motion decision sequence and review triggers | MIT |
-| jakubkrehel/skills · emilkowalski/skills (`prototype`) · mattpocock/skills (`prototype/UI.md`) | variant-round rules (one axis, same harness next round, picker discipline) | MIT |
+| jakubkrehel/skills · emilkowalski/skills (`prototype`) · mattpocock/skills (`prototype/UI.md`) · garrytan/gstack (`design-shotgun`) | variant-round rules (one axis, same harness next round, picker discipline) | MIT |
 | anthropics/knowledge-work-plugins | solution-ideation procedure used for thesis divergence | Apache-2.0 |
 | owl-listener/designer-skills | design-rationale structure used for decision records | MIT |
 | mattpocock/skills (`productivity/handoff`) | handoff-document rules (no duplication, redaction, next-session argument, suggested skills) | MIT |
