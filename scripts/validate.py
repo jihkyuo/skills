@@ -8,6 +8,7 @@ Checks:
   3. every source row in a skill's NOTICE.md table names a repository that appears as a heading in
      the same skill's LICENSES.md
   4. the vendored detector runs on tests/fixtures/smoke.html and prints a JSON array
+  5. every skills/*/scripts/tests/ suite passes (python3 -m unittest, standard library only)
 """
 from __future__ import annotations
 
@@ -192,12 +193,28 @@ def check_detector() -> None:
     ok(f"{len(findings)} findings on fixture ({', '.join(names) or 'none'})")
 
 
+def check_skill_tests() -> None:
+    print("skill script tests")
+    for tests in sorted(SKILLS.glob("*/scripts/tests")):
+        top = tests.parent
+        proc = subprocess.run([sys.executable, "-W", "ignore", "-m", "unittest", "discover", "-s", str(tests), "-t", str(top)],
+                              capture_output=True, text=True, timeout=600)
+        tail = (proc.stderr.strip().splitlines() or [""])[-1]
+        name = top.parent.name
+        if proc.returncode != 0:
+            fail(f"{name}: tests failed — {tail}")
+            print(proc.stderr[-2000:])
+        else:
+            ok(f"{name}: {tail}")
+
+
 def main() -> int:
     check_frontmatter()
     check_references()
     check_provenance()
     check_no_private_identifiers()
     check_detector()
+    check_skill_tests()
     print()
     if FAIL:
         print(f"{len(FAIL)} check(s) failed")

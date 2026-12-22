@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`mirror-checkup`** — mirror → audit → improve. Two mirror prompts run byte-for-byte (hash-pinned in code
+  and tests); the audit lists everything a session reads, runs per unit over a frozen copy, finds conflicts per
+  entry point (session, agent, skill), and only binds an "official audit" label to one atomic finding at the
+  item's exact place. Every source sentence must say where it went; new text must be sourced; additions need a
+  dated user message and separate approval. Any gap makes the run `partial`, and a partial run never writes.
+  Backup restores only what it backed up. `ledger.py account` gives every finding a fate; leaving one unproposed is
+  allowed only for a real block (the audit said keep, the place is outside the copy, another tool owns it) — priority,
+  volume and "next round" are refused, and a meaning only a person can settle goes to the approval question.
+  Evaluated in five paid runs on one pre-cleanup copy (evals/README.md shape). The last found 15 of 15 known
+  problems, fully fixed 9 and partly fixed 3, and the rewritten lines made no new conflicts; the refusal of
+  deferral was confirmed in that run. Not fixed in that run: marking main-session rules so subagents do not
+  inherit them, two competing defaults for verification size, and promoting project memories to global.
+
 ### Changed
 
 - **`orchestration-loop` — keep the owner, not the process.** The acceptance period (Phase 3)

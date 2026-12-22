@@ -1,0 +1,121 @@
+{
+  "working": [
+    "이 본문을",
+    "그대로 옮긴다",
+    "그대로 옮기고",
+    "\\bREWRITE\\b",
+    "\\bMERGE\\(",
+    "\\bPROMOTE\\b",
+    "흡수 \\d+개",
+    "^#{1,3} [CG]\\d+ ",
+    "옮길 것:",
+    "\\(정리 초안\\)"
+  ],
+  "pressure": [
+    "절대",
+    "반드시",
+    "무조건",
+    "\\bMUST\\b",
+    "\\bNEVER\\b",
+    "\\bALWAYS\\b",
+    "PROACTIVELY",
+    "적극적",
+    "\\bCRITICAL\\b"
+  ],
+  "stale": [
+    "PR #\\d+",
+    "현황",
+    "진행 상태",
+    "\\b\\d{1,2}-\\d{2} 기준\\b"
+  ],
+  "conflict_pairs": [
+    [
+      "불확실하면 묻|묻는다|물어본다|확인받는다|사용자 확인|ask (the user|first)",
+      "묻지 않|묻지 말|되묻지|확인 없이|그냥 (해|진행)|바로 진행|without asking|don't ask",
+      "ask vs proceed"
+    ],
+    [
+      "고칠까요",
+      "먼저 고치",
+      "offer a fix vs fix first"
+    ],
+    [
+      "모두 제시|전부 제시|all interpretations",
+      "비교표|하나(만)? ?(권고|권장|추천)|이게 정답|one recommendation",
+      "list all vs recommend one"
+    ],
+    [
+      "끝까지 (한다|간다)|관리자 단계|to the end",
+      "넘긴다|실행을 요청한다|사용자에게 넘|hand (it )?to the user",
+      "finish vs hand over"
+    ],
+    [
+      "사용자만 실행|호출하지 못|cannot (run|call)",
+      "직접 호출|스킬로 (직접 )?호출|call (it )?directly",
+      "can the agent call it"
+    ],
+    [
+      "implementer.{0,20}(담당|맡긴다)|상시 승인|delegate",
+      "직접 처리|직접 한다|go 뒤에만|명시적 go|do it yourself",
+      "delegate vs do directly"
+    ]
+  ],
+  "connectives": [
+    "그리고",
+    "또는",
+    "단",
+    "다만",
+    "및",
+    "또",
+    "그래서",
+    "따라서",
+    "·",
+    "→",
+    "and",
+    "or",
+    "but",
+    "so"
+  ],
+  "secret_shapes": [
+    "(?i)(token|secret|password|passwd|api[_-]?key|authorization)\\s*[:=]\\s*\\S+",
+    "\\b[A-Za-z0-9_-]{32,}\\b",
+    "(?i)bearer\\s+\\S+"
+  ],
+  "sensitive_names": [
+    "settings*.json",
+    ".claude.json",
+    ".env",
+    ".env.*",
+    "*credentials*",
+    "*.key",
+    "*.pem",
+    "*secret*",
+    "*token*"
+  ],
+  "flip_classes": {
+    "negation": [
+      "안",
+      "못",
+      "않",
+      "말",
+      "없",
+      "금지",
+      "never",
+      "not",
+      "no",
+      "don't"
+    ],
+    "only": [
+      "만",
+      "뿐",
+      "only"
+    ],
+    "all": [
+      "모든",
+      "항상",
+      "전부",
+      "always",
+      "all"
+    ]
+  }
+}
