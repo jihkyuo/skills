@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`mirror-checkup`** — mirror → audit → improve. Two mirror prompts run byte-for-byte (hash-pinned in code
+- **`ai-setup-cleanup`** — mirror → audit → improve. Two mirror prompts run byte-for-byte (hash-pinned in code
   and tests); the audit lists everything a session reads, runs per unit over a frozen copy, finds conflicts per
   entry point (session, agent, skill), and only binds an "official audit" label to one atomic finding at the
   item's exact place. Every source sentence must say where it went; new text must be sourced; additions need a

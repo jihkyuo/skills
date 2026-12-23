@@ -37,6 +37,8 @@
 
 ## 실행자
 
+`steps.py`의 시작·준비·검사·적용 묶음은 그대로 쓴다(`--harness` 이 파일). 실행자를 띄우는 묶음(`audit`·`reaudit`·`mirror`)은 위치 블록에 `runner`가 있어야 도는데 이 파일에는 없다 — Codex에는 공식 점검 도구도, 비용 출력도 없기 때문이다. 아래처럼 하나씩 띄우고, U1도 기준표로 돌린다(`audit/U1.prompt` 대신 `audit/U2.prompt`의 틀에 U1 파일을 넣는다).
+
 ```sh
 codex exec --sandbox read-only --skip-git-repo-check -C $RUN/snap - < $RUN/audit/U2.prompt
 ```

@@ -392,27 +392,14 @@ def snap(a):
 
 
 def units(a):
-    man = jload(os.path.join(a.run, "snap.json"))
-    always = [r for r, m in man.items() if m["kind"] in ("global", "import", "agent", "memory-index", "project")]
-    topics = sorted(r for r, m in man.items() if m["kind"] == "memory-topic")
-    out = [{"id": "U1", "files": always, "producer_hint": "official-tool"}]
-    cur, size = [], 0
-    for r in topics:
-        b = os.path.getsize(os.path.join(a.run, "snap", r))
-        if cur and (len(cur) >= a.max_files or size + b > a.max_bytes):
-            out.append({"id": f"U{len(out) + 1}", "files": cur, "producer_hint": "rubric-model"})
-            cur, size = [], 0
-        cur.append(r)
-        size += b
-    if cur:
-        out.append({"id": f"U{len(out) + 1}", "files": cur, "producer_hint": "rubric-model"})
-    jsave(os.path.join(a.run, "units.json"), out)
-    common.refresh_unit_gaps(a.run)  # every unit is a gap until it has run successfully
-    print(f"{len(out)} units: " + ", ".join(f"{u['id']}({len(u['files'])})" for u in out))
-    return 0
+    import triage  # U1 = official audit of what every session reads; U2… = the gaps, with only the flagged memory inlined
+    return triage.units(a)
 
 
 def reaudit(a):
+    """One re-audit unit (official tool) over what changed: the always-read files whole when any of them changed,
+    plus each changed or new memory file. Its prompt points at the files under --after."""
+    import triage
     man = jload(os.path.join(a.run, "snap.json"))
     units_p = os.path.join(a.run, "units.json")
     us = jload(units_p)
@@ -428,21 +415,19 @@ def reaudit(a):
             rel = os.path.relpath(os.path.join(d, f), a.after)
             if rel not in man and f.endswith(".md"):
                 new_files.add(rel)
-    n = sum(1 for u in us if u.get("reaudit_of")) + 1
+    u1 = next((u["files"] for u in base if u["id"] == "U1"), [])
+    files = [f for f in u1 if os.path.exists(os.path.join(a.after, f))] if changed & set(u1) else []
+    files += sorted(f for f in (changed - set(u1)) | new_files if os.path.exists(os.path.join(a.after, f)) and f not in files)
     added = []
-    for u in base:
-        hit = [f for f in u["files"] if f in changed]
-        if not hit:
-            continue
-        files = [f for f in u["files"] if os.path.exists(os.path.join(a.after, f))] if u["id"] == "U1" else [f for f in hit if os.path.exists(os.path.join(a.after, f))]
-        if u["id"] != "U1":
-            files += sorted(f for f in new_files if f.rsplit("/", 1)[0] == (u["files"][0].rsplit("/", 1)[0] if u["files"] else ""))
-        if files:
-            added.append({"id": f"R{n}", "reaudit_of": u["id"], "files": files, "producer_hint": u.get("producer_hint")})
-            n += 1
+    if files:
+        rid = f"R{sum(1 for u in us if u.get('reaudit_of')) + 1}"
+        added.append({"id": rid, "reaudit_of": "U1", "files": files, "producer_hint": "official-tool"})
+        os.makedirs(os.path.join(a.run, "audit"), exist_ok=True)
+        open(os.path.join(a.run, "audit", rid + ".prompt"), "w", encoding="utf-8").write(
+            triage.U1_PROMPT.format(files=", ".join(os.path.join(os.path.abspath(a.after), f) for f in files)) + "\n")
     jsave(units_p, us + added)
     common.refresh_unit_gaps(a.run)
-    print(f"{len(changed)} changed files; re-audit units: " + (", ".join(f"{x['id']}<-{x['reaudit_of']}({len(x['files'])})" for x in added) or "none"))
+    print(f"{len(changed)} changed files; re-audit units: " + (", ".join(f"{x['id']}({len(x['files'])} files)" for x in added) or "none"))
     return 0
 
 
@@ -456,8 +441,8 @@ def main():
     h = s.add_parser("hooks"); h.add_argument("--harness", required=True); h.add_argument("--run", required=True); h.add_argument("--observed")
     x = s.add_parser("contexts"); x.add_argument("--harness", required=True); x.add_argument("--run", required=True)
     n = s.add_parser("snap"); n.add_argument("--run", required=True)
-    u = s.add_parser("units"); u.add_argument("--run", required=True); u.add_argument("--max-files", type=int, default=40)
-    u.add_argument("--max-bytes", type=int, default=120000)
+    u = s.add_parser("units"); u.add_argument("--run", required=True); u.add_argument("--max-bytes", type=int, default=300000)
+    u.add_argument("--rubric")
     ra = s.add_parser("reaudit"); ra.add_argument("--run", required=True); ra.add_argument("--after", required=True)
     a = p.parse_args()
     return {"reaudit": reaudit, "roots": roots, "decide": decide, "scan": scan, "hooks": hooks, "contexts": contexts, "snap": snap, "units": units}[a.cmd](a)

@@ -277,6 +277,23 @@ class Ledger(Env):
         write(os.path.join(after, "config", "CLAUDE.md"), after_text)
         return run("ledger.py", "coverage", "--run", self.run_dir, "--items", self.items(items), "--before", snap, "--after", after)
 
+    def test_fill_writes_the_mechanical_cells_and_still_flags_flips(self):
+        snap, after = os.path.join(self.run_dir, "snap"), os.path.join(self.d, "after")
+        os.system(f"rm -rf '{after}'; cp -R '{snap}' '{after}'")
+        write(os.path.join(after, "config", "CLAUDE.md"), "# rules\n\n- 불확실할 때만 묻는다.\n- 설명은 쉽고 짧게 한다.\n")
+        p = self.items([{"id": "P1", "action": "고침", "file": "config/CLAUDE.md", "lines": [3, 3], "effect": "e",
+                         "evidence": [{"type": "ai-judgment", "note": "n"}]},
+                        {"id": "P2", "action": "고침", "file": "config/CLAUDE.md", "lines": [4, 4], "effect": "e",
+                         "evidence": [{"type": "ai-judgment", "note": "n"}]}])
+        self.ok("ledger.py", "fill", "--run", self.run_dir, "--items", p, "--after", after)
+        it = {i["id"]: i for i in (json.loads(l) for l in open(p))}
+        self.assertEqual(it["P1"]["units"], [self.uid("CLAUDE.md", "불확실하면")["uid"]])
+        self.assertIn("불확실하면 묻는다", it["P1"]["now"])
+        self.assertEqual(it["P2"]["fate"][0]["dest_quote"], "- 설명은 쉽고 짧게 한다.")
+        self.assertIn("only", it["P1"].get("dropped_flips", []), "«만» appearing is a scope change shown for separate approval")
+        code, out = run("ledger.py", "coverage", "--run", self.run_dir, "--items", p, "--before", snap, "--after", after)
+        self.assertEqual(code, 0, out)
+
     def test_coverage(self):
         ask = self.uid("CLAUDE.md", "불확실하면")
         s = ask["sentences"][0]["sid"]
@@ -419,6 +436,18 @@ class Backup(Env):
         self.assertEqual(code, 0, out)
         self.assertNotIn("불확실하면", open(os.path.join(self.cfg, "CLAUDE.md")).read())
 
+    def test_apply_keeps_file_permissions(self):
+        """A reviewer saw a 644 file come back 600 after apply (the temp file's mode replaced the original)."""
+        live = os.path.join(self.cfg, "CLAUDE.md")
+        os.chmod(live, 0o644)
+        self.ok("backup.py", "snapshot", "--run", self.run_dir)
+        u = self.uid("CLAUDE.md", "불확실하면")
+        items = self.approved([{"id": "P1", "action": "지움", "units": [u["uid"]]}],
+                              lambda d: write(os.path.join(d, "config", "CLAUDE.md"), "# rules\n\n- 설명은 쉽게 한다.\n"))
+        code, out = run("backup.py", "apply", "--run", self.run_dir, "--items", items, "--approvals", os.path.join(self.run_dir, "approvals.json"))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(os.stat(live).st_mode & 0o777, 0o644)
+
 
 class Units(Env):
     """A unit that failed, ran out of budget, or never ran is a gap: scope partial, nothing applies."""
@@ -429,9 +458,9 @@ class Units(Env):
         write(os.path.join(a, name + ".done"), json.dumps({"unit": unit, "exit": exit_code, "producer": "rubric-model"}))
 
     def test_failed_and_missing_units_are_gaps(self):
-        self.ok("inventory.py", "units", "--run", self.run_dir, "--max-files", "1")
+        self.ok("inventory.py", "units", "--run", self.run_dir)
         us = [u["id"] for u in json.load(open(os.path.join(self.run_dir, "units.json")))]
-        self.assertGreaterEqual(len(us), 2)
+        self.assertGreaterEqual(len(us), 1)
         self.assertEqual(self.state()["scope"], "partial", "units that have not run yet are gaps")
         import time
         for u in us:
@@ -439,14 +468,14 @@ class Units(Env):
         self.ok("runner.py", "gaps", "--run", self.run_dir)
         self.assertEqual(self.state()["scope"], "full")
         time.sleep(1.1)
-        self.done(us[1] + "-again", us[1], 1, {"subtype": "error_max_budget_usd", "is_error": True})
+        self.done(us[0] + "-again", us[0], 1, {"subtype": "error_max_budget_usd", "is_error": True})
         out = self.ok("runner.py", "gaps", "--run", self.run_dir)
         st = self.state()
         self.assertEqual(st["scope"], "partial", "a budget cut is a gap even though the state said full")
         self.assertFalse(st["may_apply"])
         self.assertIn("error_max_budget_usd", out)
         time.sleep(1.1)
-        self.done(us[1] + "-third", us[1], 0, {"subtype": "success", "is_error": True})
+        self.done(us[0] + "-third", us[0], 0, {"subtype": "success", "is_error": True})
         self.ok("runner.py", "gaps", "--run", self.run_dir)
         self.assertEqual(self.state()["scope"], "partial", "is_error in the result is a failure even with exit 0")
 
@@ -474,8 +503,32 @@ class Units(Env):
         self.assertEqual(st["scope"], "full", "a re-audit that has not run yet does not block the apply")
         self.assertTrue(st["reaudit_gaps"], "but it is still reported")
 
+    def test_triage_inlines_only_flagged_memory_and_records_the_rest(self):
+        write(os.path.join(self.run_dir, "snap", "config", MEM, "pr-77-state.md"),
+              "---\nname: pr-77-state\ndescription: PR #77 머지됨 (2026-01-02)\n---\n현황: 끝\n" + "자세한 줄\n" * 30)
+        write(os.path.join(self.run_dir, "snap", "config", MEM, "ask-rule.md"),
+              "---\nname: ask-rule\ndescription: 묻기\nmetadata:\n  type: feedback\n---\n계획된 일은 묻지 말고 진행한다.\n")
+        man = json.load(open(os.path.join(self.run_dir, "snap.json")))
+        for n in ("pr-77-state.md", "ask-rule.md"):
+            man["config/" + MEM + "/" + n] = {"sha256": "x", "live": "/nowhere", "editable": True, "owner": "user", "kind": "memory-topic"}
+        json.dump(man, open(os.path.join(self.run_dir, "snap.json"), "w"))
+        out = self.ok("inventory.py", "units", "--run", self.run_dir)
+        us = json.load(open(os.path.join(self.run_dir, "units.json")))
+        self.assertEqual([u["id"] for u in us], ["U1", "U2"], out)
+        tri = json.load(open(os.path.join(self.run_dir, "triage.json")))
+        self.assertEqual(tri["config/" + MEM + "/ask-rule.md"]["read"], "full", "a feedback rule on an always-read topic is a conflict candidate")
+        self.assertEqual(tri["config/" + MEM + "/pr-77-state.md"]["read"], "head")
+        self.assertEqual(tri["config/" + MEM + "/go.md"]["read"], "none")
+        p = open(os.path.join(self.run_dir, "audit", "U2.prompt")).read()
+        self.assertIn("계획된 일은 묻지 말고", p)
+        self.assertNotIn("자세한 줄\n자세한 줄", p, "a head-only file is not inlined whole")
+        self.assertIn("M1/go.md", p, "files left out are named in the prompt")
+        st = self.state()
+        self.assertIn("config/" + MEM + "/go.md", st["unread"]["none"])
+        self.assertEqual(st["scope"], "partial", "units not run yet are gaps; unread files are not")
+
     def test_reaudit_only_changed_files(self):
-        self.ok("inventory.py", "units", "--run", self.run_dir, "--max-files", "1")
+        self.ok("inventory.py", "units", "--run", self.run_dir)
         after = os.path.join(self.d, "after")
         os.system(f"cp -R '{os.path.join(self.run_dir, 'snap')}' '{after}'")
         write(os.path.join(after, "config", MEM, "go.md"), "---\nname: go\ndescription: x\n---\n바뀜\n")

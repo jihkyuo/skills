@@ -8,6 +8,8 @@
   approve  --run RUN --items I.jsonl --reply-file F [--harness H.md]   reply grammar -> RUN/approvals.json
   coverage --run RUN --items I.jsonl --before DIR --after DIR [--approvals A.json]
   render   --run RUN --items I.jsonl         where-did-it-go table (markdown)
+  proposal --run RUN --items items-checked.jsonl --out F.md   the four cells of every item, in the proposal order
+                                             (지움 → 고침 → 옮김·합침 → 그대로 → 더함 apart → 보류), so the chat shows a summary
   account  --run RUN --items I.jsonl [--not-proposed F.jsonl] [--scope base|reaudit|all] [--out RUN/accounting.md]
            every finding gets a fate: an item, «not proposed + reason», or «held + reason» — anything else is «missing» (exit 1)
            F.jsonl lines: {"finding": "U1#12", "why": "keep|outside|tool", "reason": "...", "where": "..."} | {"file": "x.md", ...} | {"lint": "<start>", ...}
@@ -16,6 +18,11 @@
            rewrites that block; "where" names it). Priority, volume, «next round», «ask the user later» are refused (counted missing):
            make an item instead — a meaning only a person can settle becomes a gate-2 question with a recommendation.
   index-plan --root DIR --limits L.json [--target 0.8]   how far each MEMORY.md must shrink, which lines to rewrite
+  fill     --run RUN --items I.jsonl --after DRAFT   fill the mechanical cells in place, so the model writes less:
+             «file» + «lines» [a, b] (or «file» alone for a whole-file 지움/옮김) -> «units»; «units» -> «now»;
+             for 고침/합침 without «fate»: each source sentence -> the draft sentence it went to (same text, or the
+             new sentence sharing most content words) or dropped; lost words -> dropped_terms, negation/only/all
+             changes -> dropped_flips (those need separate approval). Cells the model wrote are never overwritten.
   index-fix  --run RUN --before SNAP --after DRAFT --out F.jsonl [--id P90]
              one repair item per shrunk MEMORY.md: lines matched by link target, fate and dropped words filled in
 
@@ -409,6 +416,65 @@ def check(a):
     return 1 if bad else 0
 
 
+# ---------------------------------------------------------------------------- fill
+def fill(a):
+    pat = common.patterns()
+    src = {}
+    for u in jl(os.path.join(a.run, "units-src.jsonl")):
+        src.setdefault(u["file"], []).append(u)
+    by_id = {u["uid"]: u for us in src.values() for u in us}
+    items, notes = jl(a.items), []
+    for it in items:
+        if not it.get("units") and it.get("file") and it.get("action") != "더함":
+            us = src.get(it["file"], [])
+            if it.get("lines"):
+                a1, b1 = it["lines"][0], it["lines"][-1]
+                us = [u for u in us if u["lines"][0] <= b1 and u["lines"][1] >= a1]
+            elif it.get("action") not in ("지움", "옮김"):
+                us = []  # a partial rewrite must say which lines
+            it["units"] = [u["uid"] for u in us]
+            if not us:
+                notes.append(f"{it.get('id')}: no fragments at {it['file']} {it.get('lines', '')}")
+        us = [by_id[x] for x in it.get("units", []) if x in by_id]
+        if us and not it.get("now"):
+            it["now"] = "\n".join(u["text"] for u in us)
+        if it.get("action") in ("고침", "합침") and us and not it.get("fate"):
+            dest_file = it.setdefault("dest", us[0]["file"])
+            p = os.path.join(a.after, dest_file)
+            frags = fragments(open(p, encoding="utf-8", errors="replace").read()) if os.path.exists(p) else []
+            dsent = [common.norm(x) for kind, _, _, txt in frags for x in sentences(kind, txt) if x.strip()]
+            before_txt = common.norm(" ".join(u["text"] for u in src.get(dest_file, [])))
+            fresh = [x for x in dsent if x not in before_txt] or dsent
+            fate, lost_all, flips_all = [], set(), set()
+            for u in us:
+                for snt in u["sentences"]:
+                    t = common.norm(snt["text"])
+                    same = next((x for x in dsent if t and t in x), None)
+                    if same:
+                        fate.append({"sid": snt["sid"], "dest_quote": t})
+                        continue
+                    terms = content_terms(t)
+                    best = max(fresh, key=lambda x: len(terms & content_terms(x)), default=None)
+                    if best is None or not terms or len(terms & content_terms(best)) < 0.5 * len(terms):
+                        fate.append({"sid": snt["sid"], "dropped": True})
+                        continue
+                    fate.append({"sid": snt["sid"], "dest_quote": best})
+                    lost_all |= {x for x in terms if x not in best}
+                    flips_all |= flips(t, pat["flip_classes"]) ^ flips(best, pat["flip_classes"])
+            it["fate"] = fate
+            it.setdefault("dropped_terms", sorted(lost_all))
+            if flips_all:
+                it["dropped_flips"] = sorted(set(it.get("dropped_flips", [])) | flips_all)
+            it["filled"] = "fate"
+    with open(a.items, "w", encoding="utf-8") as fh:
+        for it in items:
+            fh.write(json.dumps(it, ensure_ascii=False) + "\n")
+    for n in notes:
+        print("fill: " + n)
+    print(f"filled {len(items)} items" + (f"; {len(notes)} could not be placed" if notes else ""))
+    return 1 if notes else 0
+
+
 # ---------------------------------------------------------------------------- approve
 def ids_of(spec, known):
     out = []
@@ -630,6 +696,37 @@ def render(a):
         extra = (f"; dropped sentences {len(dropped)}" if dropped else "") + (f"; dropped words {it['dropped_terms']}" if it.get("dropped_terms") else "") \
             + (f"; **negation/scope words removed {it['dropped_flips']}**" if it.get("dropped_flips") else "")
         print(f"| {it['id']} | {it['action']} | {', '.join(it.get('units', [])) or '-'} | {dest}{extra} | {' '.join(it.get('tags', []))} |")
+    return 0
+
+
+def proposal(a):
+    units = {u["uid"]: u for u in jl(os.path.join(a.run, "units-src.jsonl"))}
+    finds = {f["finding"]: f for f in jl(os.path.join(a.run, "audit", "findings.jsonl"))}
+    items = jl(a.items)
+    order = ["지움", "고침", "옮김", "합침", "그대로", "더함"]
+    held = [i for i in items if i.get("held")]
+    ok = sorted((i for i in items if not i.get("held")), key=lambda i: (order.index(i["action"]) if i.get("action") in order else 9, i["id"]))
+    cut = lambda t, n=300: (re.sub(r"\s+", " ", t or "").strip()[:n] + ("…" if len(re.sub(r"\s+", " ", t or "").strip()) > n else ""))
+    out = [f"# 제안 — 항목 {len(items)}개 (보류 {len(held)})", ""]
+    head = None
+    for it in ok + held:
+        sect = "보류" if it.get("held") else ("새로 더하는 줄 (하나씩 따로 승인)" if it.get("action") == "더함" else it.get("action"))
+        if sect != head:
+            out += ["", f"## {sect}", ""]
+            head = sect
+        us = [units[u] for u in it.get("units", []) if u in units]
+        where = ", ".join(sorted({f"{u['file']}:{u['lines'][0]}" for u in us})) or it.get("dest") or "-"
+        quotes = [cut(finds[e["finding"]]["claim"], 200) for e in it.get("evidence") or [] if e.get("finding") in finds]
+        out += [f"**[{it['id']}] {it.get('action')}**" + (" · " + " ".join(it.get("tags", [])) if it.get("tags") else ""),
+                f"1. 지금 적힌 말: {where} «{cut(it.get('now'))}»",
+                f"2. 그래서 생기는 일: {cut(it.get('effect'), 400)}",
+                "3. 근거: " + (" ".join(it.get("tags", [])) or "-") + ("".join(f" — 지적 원문: «{q}»" for q in quotes[:2])),
+                f"4. 처리: {it.get('action')}" + (f" → «{cut(it.get('new'))}»" if it.get("new") else "")
+                + (f" (옮길 곳 {it['dest']})" if it.get("action") in ("옮김", "합침") and it.get("dest") else "")
+                + (f" · **따로 승인: 부정·범위어 {it['dropped_flips']}**" if it.get("dropped_flips") else ""),
+                ("   보류 이유: " + "; ".join(it["held"])) if it.get("held") else "", ""]
+    open(a.out, "w", encoding="utf-8").write("\n".join(l for l in out if l is not None) + "\n")
+    print(f"proposal: {len(ok)} items, {len(held)} held -> {a.out}")
     return 0
 
 
@@ -986,10 +1083,12 @@ def main():
     ip.add_argument("--target", type=float, default=0.8); ip.add_argument("--show", type=int, default=10); ip.add_argument("--run")
     ix = s.add_parser("index-fix"); ix.add_argument("--run", required=True); ix.add_argument("--before", required=True)
     ix.add_argument("--after", required=True); ix.add_argument("--out", required=True); ix.add_argument("--id", default="P90")
+    pr = s.add_parser("proposal"); pr.add_argument("--run", required=True); pr.add_argument("--items", required=True); pr.add_argument("--out", required=True)
+    fl = s.add_parser("fill"); fl.add_argument("--run", required=True); fl.add_argument("--items", required=True); fl.add_argument("--after", required=True)
     ac = s.add_parser("account"); ac.add_argument("--run", required=True); ac.add_argument("--items", required=True)
     ac.add_argument("--not-proposed"); ac.add_argument("--scope", choices=["base", "reaudit", "all"], default="base"); ac.add_argument("--out")
     a = p.parse_args()
-    return {"account": account, "index-plan": index_plan, "index-fix": index_fix, "findings": findings, "units": units_cmd, "check": check, "approve": approve, "coverage": coverage, "render": render}[a.cmd](a)
+    return {"proposal": proposal, "fill": fill, "account": account, "index-plan": index_plan, "index-fix": index_fix, "findings": findings, "units": units_cmd, "check": check, "approve": approve, "coverage": coverage, "render": render}[a.cmd](a)
 
 
 if __name__ == "__main__":

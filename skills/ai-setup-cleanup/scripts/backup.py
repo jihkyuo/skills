@@ -58,9 +58,16 @@ def verify(a):
 def atomic_write(path, data):
     d = os.path.dirname(path)
     os.makedirs(d, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".mirror-checkup-")
+    try:  # mkstemp makes the temp file 600; keep the original file's mode (a new file gets the usual umask mode)
+        mode = os.stat(path).st_mode & 0o7777
+    except FileNotFoundError:
+        um = os.umask(0)
+        os.umask(um)
+        mode = 0o666 & ~um
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".ai-setup-cleanup-")
     with os.fdopen(fd, "wb") as fh:
         fh.write(data)
+    os.chmod(tmp, mode)
     os.replace(tmp, path)
 
 

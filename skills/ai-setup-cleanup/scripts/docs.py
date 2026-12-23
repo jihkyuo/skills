@@ -41,7 +41,7 @@ def fetch(a):
             print(f"{i}: not in doc_sources (only listed docs can be official)")
             continue
         try:
-            req = urllib.request.Request(d["url"], headers={"User-Agent": "mirror-checkup"})
+            req = urllib.request.Request(d["url"], headers={"User-Agent": "ai-setup-cleanup"})
             with urllib.request.urlopen(req, timeout=30) as r:
                 final = r.geturl()
                 body = r.read().decode("utf-8", "replace")
