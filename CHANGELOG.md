@@ -9,18 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`ai-setup-cleanup`** — mirror → audit → improve. Two mirror prompts run byte-for-byte (hash-pinned in code
-  and tests); the audit lists everything a session reads, runs per unit over a frozen copy, finds conflicts per
-  entry point (session, agent, skill), and only binds an "official audit" label to one atomic finding at the
-  item's exact place. Every source sentence must say where it went; new text must be sourced; additions need a
-  dated user message and separate approval. Any gap makes the run `partial`, and a partial run never writes.
-  Backup restores only what it backed up. `ledger.py account` gives every finding a fate; leaving one unproposed is
-  allowed only for a real block (the audit said keep, the place is outside the copy, another tool owns it) — priority,
-  volume and "next round" are refused, and a meaning only a person can settle goes to the approval question.
-  Evaluated in five paid runs on one pre-cleanup copy (evals/README.md shape). The last found 15 of 15 known
-  problems, fully fixed 9 and partly fixed 3, and the rewritten lines made no new conflicts; the refusal of
-  deferral was confirmed in that run. Not fixed in that run: marking main-session rules so subagents do not
-  inherit them, two competing defaults for verification size, and promoting project memories to global.
+- **`ai-setup-cleanup`** (first published as `mirror-checkup`) — AI setup cleanup: audit instructions, memory and
+  skills, change only what the user approves after a backup, and, as a bonus, two mirror prompts (awards, agent
+  gallery) run byte-for-byte. The official audit tool covers the files every session reads; the skill's own check
+  covers only what it does not see (memory bodies, verification-size conflicts, rules inherited by subagents,
+  delegation pressure, every broken link, index bytes). A script picks which memory files the model reads and
+  records the rest as unread. Runners start in safe mode with a 5-minute prompt cache and only the tools they need;
+  re-audit is one runner over what changed; `steps.py` bundles each stretch of scripted work into one command; the
+  mirror does not run until the user sees its estimate. Every finding still gets a fate, any gap makes the run
+  `partial` (never applied), backups restore only what they backed up and now keep file permissions.
+  Sixth paid run on one pre-cleanup copy, mirror included: $7.06 (about $20 before; runner cache writes all 5-minute),
+  14 of 15 known problems found by the automatic grader (the 15th was named in other words), 7 fully and 3 partly
+  fixed, 16 new conflicts from shortened index descriptions. Below the preset bar ($5 and 15/15); holes found are in
+  `evals/README.md`.
 
 ### Changed
 

@@ -233,7 +233,7 @@ class Ledger(Env):
             self.assertIn("missing U1#1", out, name)
             self.assertIn(msg, out, name)
             self.assertIn("미룬 이유 거절", open(acc).read(), name)
-        code, out = account({"finding": "U1#1", "why": "tool", "where": "buddy 플러그인(<!-- buddy-companion -->)", "reason": "재설치 때 덮어씀"})
+        code, out = account({"finding": "U1#1", "why": "tool", "where": "도우미 플러그인(<!-- helper-block -->)", "reason": "재설치 때 덮어씀"})
         self.assertEqual(code, 0, out)
         code, out = account({"finding": "U1#1", "why": "outside", "where": "repo:frontend/AGENTS.md", "reason": "옮길 레포가 사본 밖"})
         self.assertEqual(code, 0, out)
