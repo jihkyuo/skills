@@ -201,6 +201,18 @@ def conflicts(a, texts, pat):
             if inh:
                 out.append({"context": c["id"], "label": "main-session routing/verification rules inherited by an agent",
                             "a": inh[:3], "b": body[:1]})
+    # an always-read line that switches a heavy mode on when the person says certain everyday words (quoted phrases)
+    trig = re.compile(r"[\"“'«]([^\"”'»]{1,20})[\"”'»].{0,40}(같은|라는|이라는|하면|면\s*자동|시그널|신호).{0,40}(모드|전환|자동으로|켠다|들어간다)")
+    seen_t = set()
+    for c in ctx["contexts"]:
+        for f in c.get("always", []):
+            if "/memory/" in f or f in seen_t:
+                continue
+            seen_t.add(f)
+            for i, l in enumerate(texts.get(f, "").splitlines(), 1):
+                if trig.search(l):
+                    out.append({"context": c["id"], "label": "broad trigger phrase (everyday words switch a mode on)",
+                                "a": [f"{f}:{i} {l.strip()[:120]}"], "b": ["the same words occur in ordinary questions"]})
     files_of = {c["id"].split(":", 1)[1]: c.get("skill_files", []) for c in ctx["contexts"] if c["kind"] == "skill"}
     for p in ctx.get("skill_pairs", []):
         fa, fb = files_of.get(p["a"], []), files_of.get(p["b"], [])

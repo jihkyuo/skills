@@ -224,6 +224,15 @@ class Lint(Env):
         self.assertIn("broken link [[gone-file]]", out)
         self.assertIn("names a deleted file «planner»", out)
 
+    def test_broad_trigger_phrase_is_a_candidate(self):
+        """8th run (A10·A11): a second net on always-read files — everyday phrases that switch a heavy mode on."""
+        write(os.path.join(self.run_dir, "snap", "config", "CLAUDE.md"),
+              "# rules\n\n사용자가 \"다시 봐\", \"정리해줘\" 같은 말을 하면 자동으로 단계별 점검 모드로 전환한다.\n- 설명은 쉽게 한다.\n")
+        code, out = run("lint.py", "check", "--root", os.path.join(self.run_dir, "snap"), "--limits", limits(self.run_dir),
+                        "--contexts", os.path.join(self.run_dir, "contexts.json"))
+        self.assertIn("broad trigger phrase", out)
+        self.assertNotIn("broad trigger phrase", out.split("설명은 쉽게")[-1] if "설명은 쉽게" in out else "")
+
     def test_index_over_80_percent(self):
         m = os.path.join(self.run_dir, "snap", "config", MEM, "MEMORY.md")
         write(m, "".join(f"- [go](go.md) — 줄 {i}입니다.\n" for i in range(170)))
@@ -302,6 +311,20 @@ class Ledger(Env):
         self.assertTrue(any("다르게" in t for t in tags), tags)
         self.assertFalse(any(t.startswith("[공식 점검 U1#1]") for t in tags), "not shown as if the audit backed the item")
 
+    def test_a_marked_item_keeps_its_mark_and_a_question_carries_its_recommendation(self):
+        """8th run (A9, questions): the mark was edited away; a «그대로 + 질문» item could never apply the recommendation."""
+        u = self.uid("CLAUDE.md", "불확실하면 묻는다")
+        base = {"id": "P01", "action": "고침", "units": [u["uid"]], "now": "불확실하면 묻는다", "effect": "e", "mark": True,
+                "evidence": [{"type": "ai-judgment", "note": "n"}]}
+        code, out = self.check([dict(base, new="- 불확실하면 묻는다.")])
+        self.assertEqual(code, 1, out)
+        self.assertIn("scope mark", out)
+        code, out = self.check([dict(base, new="- 불확실하면 묻는다. (메인 세션에만)")])
+        self.assertEqual(code, 0, out)
+        code, out = self.check([dict(base, action="그대로", mark=False, question="한정할까요?")])
+        self.assertEqual(code, 1, out)
+        self.assertIn("recommend", out)
+
     def test_real_report_shape(self):
         self.audit("U1", "official-tool",
                    "## 보고서 — diff를 제안하는 것\n\n| # | 위치 | 증거 | 왜 | 조치 |\n|---|---|---|---|---|\n"
@@ -355,8 +378,8 @@ class Ledger(Env):
                                                                     "reason": "그 레포 관례라 그 레포로 옮길 일인데 그 레포는 사본 밖"}, ensure_ascii=False) + "\n"
                     + json.dumps({"finding": "U1#4", "why": "keep", "reason": "공식 점검이 허용이라고 적음"}, ensure_ascii=False) + "\n")
         code, out = run("ledger.py", "account", "--run", self.run_dir, "--items", items, "--not-proposed", np_, "--out", os.path.join(self.d, "acc.md"))
-        self.assertEqual(code, 0, out)
-        self.assertIn("[outside: repo:frontend]", open(os.path.join(self.d, "acc.md")).read())
+        self.assertEqual(code, 1, "owner's rule: the line in the copy is fixed here, not left as «outside»: " + out)
+        self.assertIn("inside the copy", out)
 
     def test_account_drops_nothing_silently(self):
         """Review #8: findings under a «요약 및 권고» heading vanished; gap rows matched by file name only; a finding
@@ -418,6 +441,19 @@ class Ledger(Env):
         self.assertEqual(nb, ["config/" + MEM + "/go.md"], nb)
         self.assertEqual(acc.count("기준표 «판정 못 함»"), 2, "both runners' «본문 필요» rows are listed")
 
+    def test_outside_only_when_the_place_to_fix_is_outside(self):
+        """8th run (A1): a repo rule in a global agent was left as «outside» because its destination repo is not in the copy.
+        Generalizing the global line is inside the copy; only a place to fix that is itself outside may be «outside»."""
+        write(os.path.join(self.run_dir, "aliases.json"), json.dumps({"M1/": "config/" + MEM + "/"}))
+        self.audit("U2", "rubric-model", "| 파일 | 줄 | 판정 | 종류 | 이유 |\n|---|---|---|---|---|\n"
+                   "| config/agents/planner.md | 5 | 옮김 | 한 레포 사정이 전역에 | 한 레포의 규칙 |\n")
+        items = self.items([])
+        np_ = write(os.path.join(self.d, "np.jsonl"), json.dumps({"file": "config/agents/planner.md", "why": "outside",
+                                                                    "where": "그 레포의 CLAUDE.md (사본 밖)"}, ensure_ascii=False) + "\n")
+        code, out = run("ledger.py", "account", "--run", self.run_dir, "--items", items, "--not-proposed", np_, "--out", os.path.join(self.d, "acc.md"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("inside the copy", out)
+
     def test_keep_said_in_other_words(self):
         """Seen in the 7th run: «… 둡니다» / «… 적용하지 않았습니다» bullets without a place could get no fate at all."""
         self.audit("U1", "official-tool", "## 발견\n\n| # | 위치 | 원문 | 권고 |\n|---|---|---|---|\n| 1 | `CLAUDE.md:3` | «불확실하면 묻는다» | rewrite |\n\n"
@@ -465,10 +501,12 @@ class Ledger(Env):
             self.assertIn("미룬 이유 거절", open(acc).read(), name)
         code, out = account({"finding": "U1#1", "why": "tool", "where": "도우미 플러그인(<!-- helper-block -->)", "reason": "재설치 때 덮어씀"})
         self.assertEqual(code, 0, out)
+        # owner's rule (12-26): the finding's line is in the copy, so a destination outside it does not excuse the line
         code, out = account({"finding": "U1#1", "why": "outside", "where": "repo:frontend/AGENTS.md", "reason": "옮길 레포가 사본 밖"})
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
+        self.assertIn("inside the copy", out)
         code, out = account({"finding": "U1#1", "why": "outside", "where": "repo:x", "reason": "원본 저장소에서 먼저 고쳐야 함"})
-        self.assertEqual(code, 0, "an ordinary «먼저» is not deferral: " + out)
+        self.assertNotIn("next round", out, "an ordinary «먼저» is still not read as deferral")
         code, out = account({"lint": "config/CLAUDE.md:3", "why": "keep", "reason": "x"}, {"finding": "U1#1", "why": "tool", "where": "t", "reason": "r"})
         self.assertNotIn("missing U1#1", out)
 

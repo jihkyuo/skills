@@ -376,6 +376,13 @@ def check_item(it, units, finds, msgs, docs, snapman):
                            f"follow it, or write the reason in «deviation» (shown to the user)")
     if it.get("deviation"):
         tags.append("[공식 점검과 다르게: 이유 있음]")
+    marks = common.patterns().get("scope_marks", [])
+    if it.get("mark") and act == "고침" and not any(m in (it.get("new") or "") for m in marks):
+        why.append(f"the scope mark {marks[0] if marks else ''} was removed from «new» — keep it (it is not a new rule, only approved "
+                   f"on its own), or take «mark» off and give the inheritance finding another fate")
+    if it.get("question") and act == "그대로":
+        why.append("a question item carries its recommended change (approve = do it, «보류» = leave it as it is) — "
+                   "put the recommendation in the item instead of «그대로»")
     if it.get("dropped_flips"):
         tags.append("[따로 승인: 부정·범위어 바뀜]")
     if act == "더함" and not any(t.startswith("[사용자 발언") for t in tags):
@@ -1009,7 +1016,7 @@ KEEP_SAID = re.compile(r"정상|문제\s*(없|가\s*없)|그대로|유지|허용
                        r"적용하지\s*않(았|습|는)|대상이\s*아니|\bkeep\b|\bok\b|\bfine\b|\bno\s*(issue|problem|change)", re.I)
 
 
-def np_refusal(e, kind, run, finding=None):
+def np_refusal(e, kind, run, finding=None, place=None):
     """Why a «not proposed» line is not a real block (None when it is). kind: finding | file | lint."""
     why, reason, where = e.get("why"), e.get("reason") or "", (e.get("where") or "").strip()
     if NP_ASK.search(reason) or why == "ask":
@@ -1031,6 +1038,10 @@ def np_refusal(e, kind, run, finding=None):
         rel = rel[2:] if rel.startswith("./") else rel
         if rel.startswith("config/") or (rel and os.path.exists(os.path.join(run, "snap", rel))):
             return f"«{where}» is inside the audited copy — that is not outside"
+        own = place or (finding or {}).get("file")
+        if own and os.path.exists(os.path.join(run, "snap", own)):
+            return (f"the place to fix ({own}) is inside the copy — fix it there (e.g. generalize the line) and keep where the "
+                    f"rest belongs as a note; «outside» is only for a place to fix that is itself outside")
     return None
 
 
@@ -1072,9 +1083,9 @@ def account(a):
     rows, missing, refused = [], 0, {}
     needs_body = []  # every gap runner's «본문 필요» rows, saved once after all of them
 
-    def not_proposed(e, kind, key, finding=None):
+    def not_proposed(e, kind, key, finding=None, place=None):
         """(fate, is_missing) for a «not proposed» line: a real block, or refused and counted missing."""
-        why = np_refusal(e, kind, a.run, finding)
+        why = np_refusal(e, kind, a.run, finding, place)
         if why:
             refused[key] = why
             return "**빠짐** — 미룬 이유 거절: " + why, True
@@ -1146,14 +1157,17 @@ def account(a):
             if ids:
                 fate = fate_of(ids)
             elif r["file"] in np_file or os.path.basename(r["file"]) in np_file:
-                fate, miss = not_proposed(np_file.get(r["file"]) or np_file[os.path.basename(r["file"])], "file", f"{name}:{r['file']}")
+                fate, miss = not_proposed(np_file.get(r["file"]) or np_file[os.path.basename(r["file"])], "file", f"{name}:{r['file']}",
+                                          place=f_)
                 missing += miss
             else:
                 fate, missing = "**빠짐**", missing + 1
             rows.append((f"{name}:{r['file']}", f"기준표 «{r['verdict']}»", r["row"][:110], fate))
             continue
 
-    if needs_body:
+    judged = {r[0].split(":", 1)[1] for r in rows if r[0].startswith("U2b:") and "판정 못 함" not in r[1]}
+    needs_body = [f for f in needs_body if f not in judged]  # the second pass, with the whole body, judged these
+    if needs_body or judged:
         st = common.load_state(a.run)
         st.setdefault("unread", {})["needs_body"] = sorted(set(needs_body))
         common.save_state(a.run, st)

@@ -25,7 +25,7 @@ import common  # noqa: E402
 
 ALWAYS = ("global", "import", "agent", "memory-index", "project")
 HEAD_LINES, HEAD_CHARS, DESC_CHARS = 2, 100, 220
-U1_PROMPT = ("/doctor prompt-audit 보고서와 제안 diff를 한국어로. 파일은 고치지 말 것. 점검 대상은 이 세션에 로드된 지시문이 아니라 "
+U1_PROMPT = ("/doctor prompt-audit 보고서와 제안 diff를 한국어로(diff는 rewrite 행만, 짧게). 파일은 고치지 말 것. 점검 대상은 이 세션에 로드된 지시문이 아니라 "
              "아래 사본 파일들이다: {files}. 지적은 표로, 한 행에 위치 하나(파일:줄)와 권고 하나(rewrite·remove·flag 등)만 적어라. "
              "이 파일들끼리 같은 상황에 반대로 답하는 줄도 찾아라.")
 
@@ -182,7 +182,7 @@ def units(a):
         files = ctx_files + [r for r, _ in g]
         prompt = [rubric, "## 경로 줄임말", legend or "- 없음",
                   "## 기계 검사가 이미 찾은 것 (다시 세지 말고 판정과 고칠 곳만)", short("\n".join(f"- {f}" for f in facts)) or "- 없음",
-                  "## 항상 읽히는 파일 (대조용. 이 파일들의 일반 지적은 공식 점검이 따로 한다)", ctx,
+                  "## 항상 읽히는 파일 (대조용. 일반 지적은 공식 점검이 따로 하지만 «형식·절차 강제»·«넓은 발동 낱말»은 여기서도 본다)", ctx,
                   f"## 메모리 — 스크립트가 고른 파일 {len(g)}개", short("\n\n".join(b for _, b in g)),
                   f"## 본문을 넘기지 않은 메모리 {len(skipped)}개 (신호 없음 — 기계 검사만 거쳤다)", short("\n".join(skipped)) or "- 없음"]
         open(os.path.join(audit, f"{uid}.prompt"), "w", encoding="utf-8").write("\n\n".join(prompt) + "\n")

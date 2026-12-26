@@ -10,7 +10,9 @@ from tests.helpers import harness, run, tmpdir, transcript, user, write  # noqa:
 MEM = "projects/-tmp-x/memory"
 STUB = '''import json, sys
 prompt = sys.stdin.read()
-table = "| 파일 | 줄 | 판정 | 종류 | 이유 |\\n|---|---|---|---|---|\\n| M1/pr-7-state.md | 2 | 지움 | 끝난 작업 상태 | PR #7 머지됨 (앞부분 근거) |"
+table = "| 파일 | 줄 | 판정 | 종류 | 이유 |\\n|---|---|---|---|---|\\n| M1/pr-7-state.md | 2 | 지움 | 끝난 작업 상태 | PR #7 머지됨 (앞부분 근거) |\\n| M1/go.md | 3 | 그대로 | 전역 승격 | 본문 필요 |"
+if "본문 전체로 다시 보는 두 번째 점검" in prompt:
+    table = "| 파일 | 줄 | 판정 | 종류 | 이유 |\\n|---|---|---|---|---|\\n| M1/go.md | 5 | 그대로 | 전역 승격 | 이 레포 전용 |"
 res = table if "빈 곳 점검" in prompt else "| # | 위치 | 권고 |\\n|---|---|---|\\n| 1 | CLAUDE.md:3 | flag |"
 if "메모리 목차 줄의 설명을 다시 쓴다" in prompt:
     lines = json.loads(prompt[prompt.index("["): prompt.rindex("]") + 1])
@@ -55,8 +57,12 @@ class Steps(unittest.TestCase):
         self.assertEqual(code, 0, out)
         f = open(os.path.join(r, "findings.md")).read()
         self.assertIn("pr-7-state.md | 지움", f)
+        bp = os.path.join(r, "audit", "U2b.prompt")
+        self.assertTrue(os.path.exists(bp), "a «본문 필요» row starts a second pass with the whole body")
+        self.assertIn("그냥 한다.", open(bp).read(), "with that file's body")
+        self.assertTrue(os.path.exists(os.path.join(r, "audit", "U2b.done")), "and it runs within the same audit")
         meta = json.load(open(os.path.join(r, "audit", "U2.meta.json")))
-        self.assertEqual(meta["cmd"][2:6], ["--b", "1.00", "--t", ""], "the gap unit runs with no tools; prompt is inlined")
+        self.assertEqual(meta["cmd"][2:6], ["--b", "0.50", "--t", ""], "the gap unit runs with no tools; prompt is inlined")
         self.assertIn("--np", meta["cmd"], "audit runners keep no transcript")
         u1 = json.load(open(os.path.join(r, "audit", "U1.meta.json")))
         self.assertIn(os.path.join(r, "snap"), u1["cmd"])

@@ -76,6 +76,7 @@ def unpress(text, words):
     """Take pressure words out of one line (the rubric's default for «위임 압박»)."""
     t = text
     t = re.sub(r"\s*[—-]\s*적극적", "", t)
+    t = re.sub(r"\s*\(\s*\)", "", t)
     t = re.sub(r"\s*\((MUST|NEVER|ALWAYS|CRITICAL)\)", "", t)
     for w in ("PROACTIVELY", "반드시 ", "절대 ", "무조건 ", "**MUST**", "MUST ", "CRITICAL "):
         t = t.replace(w, "")
@@ -157,8 +158,13 @@ def skeleton(a):
                     continue
                 it = {"action": r["verdict"] if r["verdict"] in ("지움", "고침") else "고침", "file": r["file"],
                       "lines": [fr[0]["lines"][0], fr[-1]["lines"][1]], "effect": f"{r['kind']}: {r['reason'][:250]}", "evidence": ev}
+                if "한 레포" in r["kind"]:
+                    it["move_note"] = r["reason"][:200]
                 if r["verdict"] in ("옮김", "합침"):
-                    it["needs"] = "dest"  # where it goes is a person's call (often outside the copy)
+                    # the line in this file is fixed here (generalized); where its repo-specific part belongs is a note —
+                    # a destination outside the copy is not a reason to leave the global line as it is
+                    it["move_note"] = r["reason"][:200]
+                    it["needs"] = "new"
                 if it["action"] == "고침" and "상속" in r["kind"]:
                     hs = [u for u in units.get(r["file"], []) if u["kind"] == "heading"]
                     heads = [u for u in hs if u["lines"][0] <= r["line"]][-1:] or [u for u in hs if 0 < u["lines"][0] - r["line"] <= 3][:1]
@@ -166,10 +172,16 @@ def skeleton(a):
                         fr = heads
                         it["lines"] = fr[0]["lines"]
                     it["mark"] = True
-                    it["new"] = fr[0]["text"] + " " + pat["scope_marks"][0]
+                    mark = pat["scope_marks"][0]
+                    spelled = [q for q in re.findall(r"`([^`]+)`|«([^»]+)»", r["reason"]) for q in q if q]
+                    head = next((q for q in spelled if q.startswith("#") and mark in q), None)
+                    # the heading the check spelled out (with the mark), else the old heading without pressure words + the mark
+                    it["new"] = head or (unpress(fr[0]["text"], pat["pressure"]).rstrip() + " " + mark)
                 elif it["action"] == "고침":
                     old = "\n".join(u["text"] for u in fr)
-                    if "압박" in r["kind"] and unpress(old, pat["pressure"]) != old:
+                    more = re.search(r"(도|또한|까지|함께)\s*(같은 이유로\s*)?(지운|지워|지우|바꾼|바꿔|바꾸|뺀|빼|고친|고쳐)", r["reason"])
+                    if "압박" in r["kind"] and unpress(old, pat["pressure"]) != old and not more:
+                        # only the pressure words were asked for: take them out; a row asking for more needs your words
                         it["new"] = unpress(old, pat["pressure"])
                     else:
                         it["needs"] = "new"
@@ -530,6 +542,78 @@ def index_apply(a):
     return 1 if refused else 0
 
 
+def merge_plan(a):
+    """When the index only fits by squeezing every line under MIN_CAP, propose merges as items carrying the question:
+    topic files whose names share a leading topic join the first of them (bodies moved verbatim, front matter dropped).
+    Approve = merge, «보류» = keep apart. Written as edits (RUN/items-edits.jsonl); stops once the index would fit."""
+    run = a.run
+    lim = json.load(open(a.limits or os.path.join(run, "limits.json"), encoding="utf-8"))["values"]
+    tb = int(int(lim["memory_index_max_bytes"]) * 0.8)
+    draft = os.path.join(run, "draft")
+    items = jl(os.path.join(run, "items.jsonl"))
+    # a file another item already changes (or receives) is not merged: two changes to one file would clash
+    taken = {i.get("file") for i in items} | {i.get("dest") for i in items if i.get("dest")}
+    if any(str(i.get("id", "")).startswith("M") for i in items):
+        print("merge items already proposed — nothing new")
+        return 0
+    units = {}
+    for u in jl(os.path.join(run, "units-src.jsonl")):
+        units.setdefault(u["file"], []).append(u)
+    edits, n = [], 0
+    for rel in ledger.index_files(draft):
+        p = os.path.join(draft, rel)
+        size = os.path.getsize(p)
+        d = os.path.dirname(rel)
+        entries = {e["target"]: e for e in index_entries(p)}
+        groups = {}
+        for target, e in entries.items():
+            f = os.path.join(d, target)
+            if f in taken or not os.path.exists(os.path.join(draft, f)) or any(u["kind"] == "code" for u in units.get(f, [])):
+                continue
+            toks = os.path.basename(target)[:-3].split("-")
+            key = "-".join(toks[:2]) if len(toks) > 2 else toks[0]
+            groups.setdefault(key, []).append(f)
+        plan = sorted(((k, sorted(v)) for k, v in groups.items() if len(v) >= 2), key=lambda kv: -len(kv[1]))
+        for key, members in plan:
+            if size <= tb:
+                break
+            leader, rest = members[0], members[1:]
+            for f in rest:
+                name = os.path.basename(f)[:-3]
+                link = re.compile(r"\[\[" + re.escape(name) + r"\]\]|\(" + re.escape(name) + r"\.md\)")
+                linking = [u for fu, us_ in units.items() if fu != f and not fu.endswith("MEMORY.md") for u in us_ if link.search(u["text"])]
+                busy = [u for u in linking if any(i.get("file") == u["file"] and (not i.get("lines") or
+                                                  (i["lines"][0] <= u["lines"][1] and i["lines"][-1] >= u["lines"][0])) for i in items + edits)]
+                if busy:
+                    continue  # a line that links here is already being changed: merging would clash with it
+                text = open(os.path.join(run, "snap", f), encoding="utf-8").read()
+                m = re.match(r"---\n.*?\n---\n?", text, re.S)
+                body = (text[m.end():] if m else text).strip()
+                if not body:
+                    continue
+                n += 1
+                edits.append({"id": f"M{n:03d}", "action": "합침", "file": f, "whole": True, "dest": leader, "new": body,
+                              "effect": f"목차 한도: 줄마다 {MIN_CAP}바이트 아래로 깎지 않고 «{key}» 주제 파일을 하나로 모은다",
+                              "evidence": [{"type": "ai-judgment", "note": f"이름이 «{key}»로 시작하는 주제 파일 {len(members)}개 — 목차 줄을 줄이려고 합침"}],
+                              "question": f"«{key}» 주제 파일 {len(members)}개를 {os.path.basename(leader)}에 합칠까요? (권장: 합침 — 목차 줄 {len(rest)}개가 빠진다. 보류하면 따로 둔다)"})
+                size -= len((entries[os.path.basename(f)]["line"] + "\n").encode())
+                lname = os.path.basename(leader)[:-3]
+                for u in linking:  # links to the merged file follow it to its new home (re-pointed, not turned into text)
+                    n += 1
+                    edits.append({"id": f"M{n:03d}", "action": "고침", "file": u["file"], "lines": u["lines"],
+                                  "new": link.sub(lambda m_: f"[[{lname}]]" if m_.group(0).startswith("[[") else f"({lname}.md)", u["text"]),
+                                  "effect": f"합친 파일 «{name}»을 가리키던 링크를 합쳐진 곳 «{lname}»으로 다시 잇는다",
+                                  "evidence": [{"type": "ai-judgment", "note": "합침에 딸린 링크 다시 잇기"}],
+                                  "question": f"(위 «{key}» 합침에 딸림) 합치면 이 링크도 함께 바뀝니다. 보류하면 합침도 함께 보류하세요"})
+        print(f"{rel}: {len(edits)} merge items proposed; index would be about {size} bytes (target {tb})"
+              + ("" if size <= tb else " — still over: more deletions or rewrites needed"))
+    if edits:
+        with open(os.path.join(run, "items-edits.jsonl"), "a", encoding="utf-8") as fh:
+            for e in edits:
+                fh.write(json.dumps(e, ensure_ascii=False) + "\n")
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser()
     s = p.add_subparsers(dest="cmd", required=True)
@@ -537,9 +621,10 @@ def main():
     x = s.add_parser("apply"); x.add_argument("--run", required=True); x.add_argument("--items"); x.add_argument("--edits")
     x.add_argument("--approvals", help="build only the approved items (into --out, default RUN/draft-approved)"); x.add_argument("--out")
     ix = s.add_parser("index-sheet"); ix.add_argument("--run", required=True); ix.add_argument("--limits"); ix.add_argument("--target", type=float, default=0.8)
+    mp = s.add_parser("merge-plan"); mp.add_argument("--run", required=True); mp.add_argument("--limits")
     ia = s.add_parser("index-apply"); ia.add_argument("--run", required=True); ia.add_argument("--answers", required=True)
     a = p.parse_args()
-    return {"skeleton": skeleton, "apply": apply, "index-sheet": index_sheet, "index-apply": index_apply}[a.cmd](a)
+    return {"skeleton": skeleton, "apply": apply, "index-sheet": index_sheet, "index-apply": index_apply, "merge-plan": merge_plan}[a.cmd](a)
 
 
 if __name__ == "__main__":

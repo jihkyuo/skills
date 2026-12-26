@@ -85,7 +85,8 @@ def estimate(loc, kind, nbytes):
 
 
 def cap_of(est):
-    return max(1.0, round(est * 1.6, 1))
+    """A runner's cap: a little over its estimate (estimates now match the measured runs), at least $0.5."""
+    return max(0.5, round(est * 1.3, 1))
 
 
 def usage_rows(paths):
@@ -321,11 +322,74 @@ def audit(a):
     return wait(a)
 
 
+BODY_PASS = "## 본문 전체로 다시 보는 두 번째 점검"
+
+
+def body_pass(run, model):
+    """Second gap pass, once: the files the first pass could judge only with their body («본문 필요»), whole this time.
+    Files with a finished-work signal first, then the rest, up to the harness byte cap; those left over stay «unread»."""
+    us = json.load(open(os.path.join(run, "units.json")))
+    if any(u["id"] == "U2b" for u in us):
+        return False
+    import draft as _draft
+    al_p = os.path.join(run, "aliases.json")
+    aliases = json.load(open(al_p)) if os.path.exists(al_p) else {}
+    snap = json.load(open(os.path.join(run, "snap.json")))
+    need = []
+    for d in sorted(glob.glob(os.path.join(run, "audit", "*.done"))):
+        if json.load(open(d)).get("producer") != "rubric-model" or not common.runner_ok(d)[0]:
+            continue
+        for r in _draft.gap_rows(d[:-5] + ".out", aliases):
+            if r["verdict"] == "그대로" and re.search(r"본문\s*(이\s*)?(필요|확인)", r.get("raw", "")) and r["file"] in snap:
+                need.append(r["file"])
+    need = sorted(set(need))
+    if not need:
+        return False
+    tri_p = os.path.join(run, "triage.json")
+    tri = json.load(open(tri_p)) if os.path.exists(tri_p) else {}
+    need.sort(key=lambda f: (not any("끝난 작업" in x for x in tri.get(f, {}).get("reasons", [])), f))
+    cap = loc_of(run).get("estimate", {}).get("body_pass_max_bytes", 60000)
+    rubric = open(os.path.join(SK, "references", "audit-rubric.md"), encoding="utf-8").read()
+    blocks, size, picked = [], 0, []
+    for f in need:
+        text = open(os.path.join(run, "snap", f), encoding="utf-8", errors="replace").read()
+        b = f"=== {f} [본문 전체] ===\n" + "\n".join(f"{i}| {ln}" for i, ln in enumerate(text.splitlines(), 1))
+        if size + len(b.encode()) > cap and picked:
+            break
+        blocks.append(b)
+        size += len(b.encode())
+        picked.append(f)
+    prompt = "\n\n".join([rubric, BODY_PASS,
+                           "첫 점검이 앞부분만 보고 «본문 필요»라고 한 파일들이다. 이번에는 본문 전체가 붙어 있다. 파일마다 행 하나로 판정한다.",
+                           "\n\n".join(blocks)]) + "\n"
+    open(os.path.join(run, "audit", "U2b.prompt"), "w", encoding="utf-8").write(prompt)
+    us.append({"id": "U2b", "files": picked, "producer_hint": "rubric-model"})
+    json.dump(us, open(os.path.join(run, "units.json"), "w"), ensure_ascii=False, indent=1)
+    est = estimate(loc_of(run), "rubric", len(prompt.encode()))
+    plan_p = os.path.join(run, "plan.json")
+    plan = json.load(open(plan_p)) if os.path.exists(plan_p) else []
+    plan.append({"unit": "U2b", "kind": "rubric", "files": len(picked), "estimate": est, "cap": cap_of(est)})
+    json.dump(plan, open(plan_p, "w"), indent=1)
+    left = len(need) - len(picked)
+    print(f"second gap pass U2b: {len(picked)} files with their whole body (estimate ${est})" + (f"; {left} left unread (cap)" if left else ""))
+    if launch_units(run, [{"id": "U2b", "files": picked, "producer_hint": "rubric-model"}], os.path.join(run, "snap"), model) != 0:
+        # not launched (e.g. budget): an optional pass must not turn the whole run partial — its files stay «unread»
+        json.dump([u for u in us if u["id"] != "U2b"], open(os.path.join(run, "units.json"), "w"), ensure_ascii=False, indent=1)
+        common.refresh_unit_gaps(run)
+        print("second gap pass not launched — those files stay listed as not judged (unread)")
+        return False
+    return True
+
+
 def wait(a):
     run = a.run
     if wait_units(run, a.max) == 3:
         print(f"runners still running — run: python3 {os.path.abspath(__file__)} wait --run {run}")
         return 3
+    if cfg(run).get("phase", "audit") == "audit" and body_pass(run, getattr(a, "model", None) or cfg(run).get("model")):
+        if wait_units(run, a.max) == 3:
+            print(f"runners still running — run: python3 {os.path.abspath(__file__)} wait --run {run}")
+            return 3
     return tail(run, cfg(run).get("phase", "audit"))
 
 
@@ -387,17 +451,30 @@ def draft(a):
     if not os.path.exists(items):
         if py("draft.py", "skeleton", "--run", run)[0]:
             return 2
-    if py("draft.py", "apply", "--run", run)[0]:
-        return 2
-    idx = os.path.join(run, "items-index.jsonl")
-    py("ledger.py", "index-fix", "--run", run, "--before", os.path.join(run, "snap"), "--after", os.path.join(run, "draft"), "--out", idx, quiet=True)
-    rows = [json.loads(l) for l in open(items, encoding="utf-8") if l.strip()]
-    rows = [r for r in rows if r.get("kind") != "index-repair"] + [json.loads(l) for l in open(idx, encoding="utf-8") if l.strip()] \
-        if os.path.exists(idx) else rows
-    with open(items, "w", encoding="utf-8") as fh:
-        for r in rows:
-            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
     lim = os.path.join(run, "limits.json")
+    idx = os.path.join(run, "items-index.jsonl")
+    for attempt in (1, 2):
+        if py("draft.py", "apply", "--run", run)[0]:
+            return 2
+        py("ledger.py", "index-fix", "--run", run, "--before", os.path.join(run, "snap"), "--after", os.path.join(run, "draft"), "--out", idx, quiet=True)
+        rows = [json.loads(l) for l in open(items, encoding="utf-8") if l.strip()]
+        rows = [r for r in rows if r.get("kind") != "index-repair"] + [json.loads(l) for l in open(idx, encoding="utf-8") if l.strip()] \
+            if os.path.exists(idx) else rows
+        with open(items, "w", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        if attempt == 2:
+            break
+        # an index that only fits by cutting every line under 90 bytes: propose merges as question items, once, then rebuild
+        py("draft.py", "index-sheet", "--run", run, "--limits", lim, quiet=True)
+        sheet_p = os.path.join(run, "index-sheet.json")
+        if not (os.path.exists(sheet_p) and json.load(open(sheet_p)).get("merge_needed")):
+            break
+        code_, out_ = py("draft.py", "merge-plan", "--run", run, "--limits", lim, tail=3)
+        if not os.path.exists(os.path.join(run, "items-edits.jsonl")):
+            break
+    if os.path.exists(os.path.join(run, "index-sheet.json")):  # the merges may have made room: judge the index afresh
+        py("draft.py", "index-sheet", "--run", run, "--limits", lim, quiet=True)
     plan = py("ledger.py", "index-plan", "--root", os.path.join(run, "draft"), "--limits", lim, "--run", run, quiet=True)[1]
     code = check(a)
     need = [r for r in rows if r.get("needs") or r.get("question")]
@@ -568,13 +645,14 @@ def mirror_plan(a, quiet=False):
     open(ctx, "w", encoding="utf-8").write(guide + "\n\n" + open(os.path.join(m, "brief.md"), encoding="utf-8").read())
     e, p = loc["estimate"], loc["prices_per_mtok"]
     tok = os.path.getsize(ctx) / e["bytes_per_token"] + e["runner_base_tokens"]
-    usd = 0.0
+    usd, each = 0.0, {}
     for i, name in enumerate(("awards", "gallery")):
         tok_in = tok + os.path.getsize(os.path.join(SK, "references", f"prompt-{name}.txt")) / e["bytes_per_token"]
         write = tok_in * (p["read"] if i else p["write_5m"])  # the second one starts later and reads the first one's cache
-        usd += (write + e["mirror_out"][name] * p["output"]) / 1e6
+        each[name] = round((write + e["mirror_out"][name] * p["output"]) / 1e6, 2)
+        usd += each[name]
     usd = round(usd, 2)
-    c["mirror_estimate"] = usd
+    c["mirror_estimate"], c["mirror_estimates"] = usd, each
     save_cfg(run, c)
     if quiet:
         return 0
@@ -593,11 +671,12 @@ def mirror(a):
     if not os.path.exists(os.path.join(m, "context.txt")):
         print("STOP: run mirror-plan first (and ask)")
         return 2
-    cap = max(1.0, round((c.get("mirror_estimate") or 1) * 1.5, 1))
+    caps = {n: cap_of(v) for n, v in (c.get("mirror_estimates") or {"awards": 0.5, "gallery": 0.4}).items()}
+    cap = max(caps.values())
     if not glob.glob(os.path.join(m, "runs", "*.meta.json")):  # the person approved the mirror estimate: make room for its caps
         import runner
         st = common.load_state(run)
-        need = round(runner.spent(run) + 2 * cap, 2)
+        need = round(runner.spent(run) + sum(caps.values()), 2)
         if (st.get("budget_usd") or 0) < need:
             st["budget_usd"] = need
             common.save_state(run, st)
@@ -607,9 +686,9 @@ def mirror(a):
             continue  # launched before: only wait
         if i:
             time.sleep(15)  # the shared prefix (system prompt + reading list) is cached by the first one by now
-        cmd = runner_cmd(loc, cap, "", [], a.model, system_file=os.path.join(m, "context.txt"), persist=True)
+        cmd = runner_cmd(loc, caps.get(name, cap), "", [], a.model, system_file=os.path.join(m, "context.txt"), persist=True)
         py("runner.py", "launch", "--run", run, "--dir", os.path.join(m, "runs"), "--name", name, "--producer", "mirror", "--cwd", m,
-           "--stdin", os.path.join(SK, "references", f"prompt-{name}.txt"), "--budget", cap, "--", *cmd)
+           "--stdin", os.path.join(SK, "references", f"prompt-{name}.txt"), "--budget", caps.get(name, cap), "--", *cmd)
     code, _ = py("runner.py", "wait", "--dir", os.path.join(m, "runs"), "--max", a.max)
     if code == 3:
         print(f"still running — run again: python3 {os.path.abspath(__file__)} mirror --run {run} (it will not relaunch)")

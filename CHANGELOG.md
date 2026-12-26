@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   index in the approved-only tree; negation is read by stem rules (없습니다, 하지 못한다, 안한다, shouldn't …);
   without a conversation record an answer must carry the items' tag (#6 characters of the checked items); whole-file
   deletes holding a ban line are listed first; an index that only fits under 90 bytes a line asks to merge files instead.
+  After the eighth run: a line in the copy is fixed in the copy (a destination outside is a note, not «outside»); a
+  question item carries its recommendation and the scope mark cannot be edited away; merges for the index are proposed
+  as question items (links re-pointed); a «needs body» file gets a second gap pass with its whole body; the gap check
+  also looks at fixed procedures and broad trigger phrases in always-read files; runner caps are 1.3 × the estimate.
 
 ### Changed
 

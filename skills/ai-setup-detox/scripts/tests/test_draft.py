@@ -156,6 +156,81 @@ class Draft(unittest.TestCase):
                         "--approvals", ap)
         self.assertEqual(code, 0, out)
 
+    def test_repo_rule_in_a_global_file_is_generalized_here(self):
+        """8th run (A1): «move it to that repo» became «needs dest» and then «outside». The global line is fixed here."""
+        table = ("| 파일 | 줄 | 판정 | 종류 | 이유 |\n|---|---|---|---|---|\n"
+                 "| config/CLAUDE.md | 5 | 옮김 | 한 레포 사정이 전역에 | 특정 레포의 규칙이다. 그 레포 CLAUDE.md로 옮긴다 |\n")
+        write(os.path.join(self.r, "audit", "U2.out"), json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": table}, ensure_ascii=False))
+        run("draft.py", "skeleton", "--run", self.r)
+        it = next(i for i in map(json.loads, open(os.path.join(self.r, "items.jsonl"))) if i.get("lines") == [5, 5])
+        self.assertEqual(it["action"], "고침")
+        self.assertEqual(it.get("needs"), "new", "the general wording is the conductor's to write")
+        self.assertIn("move_note", it, "where the repo-specific part belongs is kept as a note")
+
+    def test_scope_mark_uses_the_heading_the_check_spelled_out(self):
+        """8th run (A9): the mark went on the old heading, the conductor rewrote the heading and lost the mark."""
+        write(os.path.join(self.r, "snap", "config/CLAUDE.md"), "# rules\n\n## 라우팅 (자동 적용 — 적극적)\n\n작업은 전문가에게 맡긴다.\n")
+        run("ledger.py", "units", "--root", os.path.join(self.r, "snap"), "--out", os.path.join(self.r, "units-src.jsonl"))
+        table = ("| 파일 | 줄 | 판정 | 종류 | 이유 |\n|---|---|---|---|---|\n"
+                 "| config/CLAUDE.md | 3 | 고침 | 상속 | 제목을 `## 라우팅 (메인 세션에만)`으로 바꾸고 «자동 적용 — 적극적»을 지운다 |\n")
+        write(os.path.join(self.r, "audit", "U2.out"), json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": table}, ensure_ascii=False))
+        write(os.path.join(self.r, "audit", "findings.jsonl"), "")
+        run("draft.py", "skeleton", "--run", self.r)
+        it = next(i for i in map(json.loads, open(os.path.join(self.r, "items.jsonl"))) if i.get("lines") == [3, 3])
+        self.assertEqual(it["new"], "## 라우팅 (메인 세션에만)")
+
+    def test_pressure_row_that_asks_for_more_needs_words(self):
+        """8th run (A7): only the pressure word was taken out; «…도 지운다» in the same row was dropped."""
+        write(os.path.join(self.r, "snap", "config/CLAUDE.md"), "# rules\n\ndescription: PROACTIVELY 사용. 해석을 모두 제시하며 정한다.\n")
+        run("ledger.py", "units", "--root", os.path.join(self.r, "snap"), "--out", os.path.join(self.r, "units-src.jsonl"))
+        table = ("| 파일 | 줄 | 판정 | 종류 | 이유 |\n|---|---|---|---|---|\n"
+                 "| config/CLAUDE.md | 3 | 고침 | 위임 압박 | «PROACTIVELY 사용»을 지운다. «해석을 모두 제시하며»도 같은 이유로 지운다 |\n")
+        write(os.path.join(self.r, "audit", "U2.out"), json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": table}, ensure_ascii=False))
+        write(os.path.join(self.r, "audit", "findings.jsonl"), "")
+        run("draft.py", "skeleton", "--run", self.r)
+        it = next(i for i in map(json.loads, open(os.path.join(self.r, "items.jsonl"))) if i.get("lines") == [3, 3])
+        self.assertEqual(it.get("needs"), "new")
+        self.assertNotIn("new", it)
+
+    def test_merge_plan_turns_the_index_question_into_items(self):
+        """8th run (A5): «merge similar topic files?» was a loose question; approving «권장안대로» could not change items.
+        Now the script proposes the merges as items carrying the question (approve = merge, 보류 = keep)."""
+        import datetime
+        snap = os.path.join(self.r, "snap")
+        idx = ["- [st](pr-7-state.md) — PR #7 머지 현황", "- [go](go.md) — 계획된 단계는 묻지 말고 진행"]
+        man = json.load(open(os.path.join(self.r, "snap.json")))
+        for i in range(4):
+            n = f"release-file-rule-{i}"
+            write(os.path.join(snap, M + n + ".md"), f"---\nname: {n}\ndescription: 릴리즈 파일 규칙 {i}\nmetadata:\n  type: feedback\n---\n릴리즈 파일 규칙 {i}의 본문이다.\n")
+            man[M + n + ".md"] = {"sha256": "x", "live": "/nowhere", "editable": True, "owner": "user", "kind": "memory-topic"}
+            idx.append(f"- [{n}]({n}.md) — 릴리즈 파일 규칙 {i}에 관한 꽤 긴 설명을 여기에 적어 둔다 " + "글자 " * 12)
+        write(os.path.join(snap, M + "MEMORY.md"), "\n".join(idx) + "\n")
+        write(os.path.join(snap, M + "go.md"), open(os.path.join(snap, M + "go.md")).read() + "\n관련: [[release-file-rule-2]]\n")
+        json.dump(man, open(os.path.join(self.r, "snap.json"), "w"))
+        run("ledger.py", "units", "--root", snap, "--out", os.path.join(self.r, "units-src.jsonl"))
+        lim = write(os.path.join(self.r, "limits.json"), json.dumps({"checked_on": datetime.date.today().isoformat(),
+                    "values": {"memory_index_max_lines": 200, "memory_index_max_bytes": 600}}))
+        write(os.path.join(self.r, "items.jsonl"), "")
+        run("draft.py", "apply", "--run", self.r)
+        code, out = run("draft.py", "merge-plan", "--run", self.r, "--limits", lim)
+        self.assertEqual(code, 0, out)
+        edits = [json.loads(l) for l in open(os.path.join(self.r, "items-edits.jsonl"))]
+        merges = [e for e in edits if e["action"] == "합침"]
+        self.assertTrue(merges and all(e.get("question") and e.get("whole") for e in merges), edits)
+        self.assertEqual({e["dest"] for e in merges}, {M + "release-file-rule-0.md"}, "one leader per topic")
+        self.assertTrue(any(e["action"] == "고침" and "[[release-file-rule-0]]" in e["new"] for e in edits), "and the link to a merged file")
+        run("draft.py", "apply", "--run", self.r)
+        d = os.path.join(self.r, "draft")
+        self.assertFalse(os.path.exists(os.path.join(d, M + "release-file-rule-1.md")))
+        self.assertIn("릴리즈 파일 규칙 3의 본문이다.", open(os.path.join(d, M + "release-file-rule-0.md")).read())
+        self.assertNotIn("release-file-rule-1", open(os.path.join(d, M + "MEMORY.md")).read())
+        self.assertIn("[[release-file-rule-0]]", open(os.path.join(d, M + "go.md")).read(), "links to a merged file follow it to its new home")
+        I = os.path.join(self.r, "items.jsonl")
+        run("ledger.py", "fill", "--run", self.r, "--items", I, "--after", d)
+        code, out = run("ledger.py", "coverage", "--run", self.r, "--items", I, "--before", snap, "--after", d)
+        self.assertNotIn("unsourced", out, out)
+        self.assertNotIn("no fate", out, out)
+
     def test_index_worksheet_and_checked_answers(self):
         """The index rewrite goes through a worksheet (only the lines that must shrink) and a checked apply."""
         import datetime
