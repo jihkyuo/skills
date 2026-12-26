@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Launch audit / mirror runners detached, wait, and record who produced what and what it cost.
 
-  launch --run RUN --dir D --name N --producer official-tool|rubric-model|mirror [--tool NAME] [--unit U]
+  launch --run RUN --dir D --name N --producer official-tool|rubric-model|mirror|rewrite [--tool NAME] [--unit U]
          [--cwd C] [--stdin FILE] [--timeout S] [--budget USD] -- CMD...
          default cwd is RUN/work/N (never the frozen copy — give the runner the copy with --add-dir)
          refuses to start if spent + this runner's --budget would pass the run budget (RUN/state.json budget_usd)
@@ -157,8 +157,8 @@ def main():
         return 0
     if a.sub == "launch":
         a.cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
-        if a.producer not in ("official-tool", "rubric-model", "mirror"):
-            print("producer must be official-tool, rubric-model or mirror")
+        if a.producer not in ("official-tool", "rubric-model", "mirror", "rewrite"):
+            print("producer must be official-tool, rubric-model, mirror or rewrite")
             return 2
         return launch(a)
     if a.sub == "wait":

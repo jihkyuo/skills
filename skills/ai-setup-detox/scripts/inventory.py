@@ -120,20 +120,25 @@ def sensitive(name, pats):
     return any(fnmatch.fnmatch(name, p) for p in pats)
 
 
-def classify(path, base, rel, kind, owner, loaded, pats, allowed_roots):
-    """lstat first; never follow a link without re-judging its real target."""
+def classify(path, base, rel, kind, owner, loaded, pats, allowed_roots, copy_mode=False):
+    """lstat first; never follow a link without re-judging its real target. «Inside» is judged on the real path, so a
+    linked folder on the way (not only a linked file) cannot lead out. In copy mode, a real path outside the copy is
+    not even read."""
     item = {"path": path, "rel": rel, "kind": kind, "owner": owner, "loaded": loaded, "link": False}
     try:
         st = os.lstat(path)
     except OSError as e:
         return dict(item, readable=False, editable=False, sensitive=False, why=f"lstat: {e.strerror}")
-    real = path
-    if stat.S_ISLNK(st.st_mode):
-        item["link"] = True
-        real = os.path.realpath(path)
+    real = os.path.realpath(path)  # the file or any folder on the way may be a link
+    item["link"] = stat.S_ISLNK(st.st_mode) or real != os.path.abspath(path)
+    if item["link"]:
         item["real"] = real
     is_sens = sensitive(os.path.basename(path), pats) or sensitive(os.path.basename(real), pats)
-    inside = any(real == r or real.startswith(r + os.sep) for r in allowed_roots)
+    roots = [os.path.realpath(r) for r in allowed_roots]
+    inside = any(real == r or real.startswith(r + os.sep) for r in roots)
+    if copy_mode and not inside and not is_sens:
+        return dict(item, readable=False, editable=False, sensitive=False,
+                    why="real path outside the copy (a link on the way) — not read in copy mode")
     if is_sens:
         return dict(item, readable=False, editable=False, sensitive=True, why="secret-shaped name (not opened)")
     if not os.path.isfile(real):
@@ -168,11 +173,41 @@ def scan(a):
     roots_data = jload(os.path.join(a.run, "roots.json"), {"candidates": []})
     checkouts = [c["path"] for c in roots_data["candidates"] if c["decision"] == "included" and c["exists"]]
     allowed = [croot] + checkouts
-    items, seen_real = [], {}
+    copy_mode = bool(roots_data.get("copy_mode"))
+    linked_roots, blocked = [], []
+    if not copy_mode and os.path.isdir(croot):
+        # real mode, owner's rule (12-26): a top-level link is followed only when it really points inside a home AI settings
+        # folder (harness «home_config_dirs», e.g. ~/.claude) and the person said yes to «it really is here»; any other
+        # link is not followed. Copy mode never follows links.
+        home = [os.path.realpath(common.expand(x)) for x in loc.get("home_config_dirs", [])]
+        cp = os.path.join(a.run, "links-confirmed.json")
+        yes = set(jload(cp, [])) if os.path.exists(cp) else set()
+        for e in sorted(os.listdir(croot)):
+            p = os.path.join(croot, e)
+            if not (os.path.islink(p) and os.path.isdir(p)):
+                continue
+            real = os.path.realpath(p)
+            in_home = any(real == h or real.startswith(h + os.sep) for h in home)
+            status = ("confirmed" if real in yes else "needs_confirm") if in_home else "refused"
+            linked_roots.append({"link": p, "real": real, "status": status})
+            if status == "confirmed":
+                allowed.append(real)
+            else:
+                why = (f"link {p} → {real}: 실제 위치는 여기입니다, 맞나요? — confirm before it is followed (steps.py confirm-links)"
+                       if status == "needs_confirm" else
+                       f"link {p} → {real}: outside the home AI settings folders ({', '.join(home) or 'none named'}) — not followed")
+                blocked.append((p, why))
+    items, seen_real, not_followed = [], {}, []
 
     def add(path, base, prefix, kind, owner, loaded):
         rel = prefix + os.path.relpath(path, base)
-        it = classify(path, base, rel, kind, owner, loaded, pats, allowed)
+        stop = next((why for lp, why in blocked if path == lp or path.startswith(lp + os.sep)), None)
+        if stop:  # under a link that is not followed: not opened at all
+            it = {"path": path, "rel": rel, "kind": kind, "owner": owner, "loaded": loaded, "link": True,
+                  "readable": False, "editable": False, "sensitive": False, "why": stop}
+            items.append(it)
+            return it
+        it = classify(path, base, rel, kind, owner, loaded, pats, allowed, copy_mode)
         key = it.get("real", path)
         if key in seen_real:
             seen_real[key].setdefault("also", []).append(rel)
@@ -185,6 +220,12 @@ def scan(a):
         add(path, base, prefix, kind, owner, "always")
         for imp in imports(path):
             target = common.expand(imp) if imp.startswith("~") else os.path.normpath(os.path.join(os.path.dirname(path), imp))
+            real_root = os.path.realpath(croot)
+            if copy_mode and not os.path.realpath(target).startswith(real_root + os.sep):
+                # copy mode: the copy is the whole world — never open a file outside it (it may be the real settings)
+                not_followed.append({"kind": "import", "detail": f"{prefix}{os.path.relpath(path, base)}: @{imp} points outside the copy — "
+                                                                  "not followed (copy mode); copy that file into the copy to include it"})
+                continue
             b = croot if target.startswith(croot) else os.path.dirname(target)
             add(target, b, prefix if b == base else "imported/", "import", "user", "always")
 
@@ -214,9 +255,10 @@ def scan(a):
             p = os.path.join(base, s)
             if os.path.lexists(p):
                 add(p, base, "config/" if base == croot else f"repo/{encode(base)}/", "settings", "user", "always")
-    jsave(os.path.join(a.run, "inventory.json"), {"config_root": croot, "checkouts": checkouts, "items": items})
+    jsave(os.path.join(a.run, "inventory.json"), {"config_root": croot, "checkouts": checkouts, "items": items, "copy_mode": copy_mode, "linked_roots": linked_roots})
     gaps = [{"kind": "unreadable", "detail": f"{it['rel']}: {it['why']}"} for it in items
-            if not it["readable"] and not it["sensitive"] and it["kind"] not in ("settings", "installed-skill")]
+            if not it["readable"] and not it["sensitive"] and it["kind"] not in ("settings", "installed-skill")] + not_followed \
+        + [{"kind": "link", "detail": why} for _, why in blocked]
     st = common.set_gaps(a.run, "scan", gaps)
     by = {}
     for it in items:
@@ -234,13 +276,15 @@ def redact(s, shapes):
     return s
 
 
-def static_text(cmd, pats):
+def static_text(cmd, pats, inside=None):
     m = re.fullmatch(r"\s*(?:echo|printf)\s+(['\"])(.*)\1\s*", cmd, re.S)
     if m:
         return m.group(2)
     m = re.fullmatch(r"\s*cat\s+(['\"]?)([^\s'\";|&]+)\1\s*", cmd)
     if m:
         p = common.expand(m.group(2))
+        if inside and not os.path.realpath(p).startswith(os.path.realpath(inside) + os.sep):
+            return None  # copy mode: a hook's file outside the copy is not read (reported as a hook not seen)
         if os.path.isfile(p) and not sensitive(os.path.basename(p), pats):
             return open(p, encoding="utf-8", errors="replace").read()
     return None
@@ -268,7 +312,7 @@ def hooks(a):
             for g in groups or []:
                 for hk in g.get("hooks", []):
                     cmd = hk.get("command", "")
-                    text = static_text(cmd, pats)
+                    text = static_text(cmd, pats, inv["config_root"] if inv.get("copy_mode") else None)
                     seen = [o for o in observed if o.get("event") == event]
                     out.append({"source": src, "event": event, "matcher": g.get("matcher", ""), "command": redact(cmd, shapes),
                                 "status": "static" if text is not None else ("observed" if seen else "unseen"),
@@ -392,27 +436,14 @@ def snap(a):
 
 
 def units(a):
-    man = jload(os.path.join(a.run, "snap.json"))
-    always = [r for r, m in man.items() if m["kind"] in ("global", "import", "agent", "memory-index", "project")]
-    topics = sorted(r for r, m in man.items() if m["kind"] == "memory-topic")
-    out = [{"id": "U1", "files": always, "producer_hint": "official-tool"}]
-    cur, size = [], 0
-    for r in topics:
-        b = os.path.getsize(os.path.join(a.run, "snap", r))
-        if cur and (len(cur) >= a.max_files or size + b > a.max_bytes):
-            out.append({"id": f"U{len(out) + 1}", "files": cur, "producer_hint": "rubric-model"})
-            cur, size = [], 0
-        cur.append(r)
-        size += b
-    if cur:
-        out.append({"id": f"U{len(out) + 1}", "files": cur, "producer_hint": "rubric-model"})
-    jsave(os.path.join(a.run, "units.json"), out)
-    common.refresh_unit_gaps(a.run)  # every unit is a gap until it has run successfully
-    print(f"{len(out)} units: " + ", ".join(f"{u['id']}({len(u['files'])})" for u in out))
-    return 0
+    import triage  # U1 = official audit of what every session reads; U2… = the gaps, with only the flagged memory inlined
+    return triage.units(a)
 
 
 def reaudit(a):
+    """One re-audit unit (official tool) over what changed: the always-read files whole when any of them changed,
+    plus each changed or new memory file. Its prompt points at the files under --after."""
+    import triage
     man = jload(os.path.join(a.run, "snap.json"))
     units_p = os.path.join(a.run, "units.json")
     us = jload(units_p)
@@ -428,21 +459,52 @@ def reaudit(a):
             rel = os.path.relpath(os.path.join(d, f), a.after)
             if rel not in man and f.endswith(".md"):
                 new_files.add(rel)
-    n = sum(1 for u in us if u.get("reaudit_of")) + 1
-    added = []
-    for u in base:
-        hit = [f for f in u["files"] if f in changed]
-        if not hit:
+    only_cut = set()  # a file that only lost lines cannot say anything new: no re-audit for it (listed instead)
+    for rel in list(changed):
+        p = os.path.join(a.after, rel)
+        if not os.path.exists(p):
             continue
-        files = [f for f in u["files"] if os.path.exists(os.path.join(a.after, f))] if u["id"] == "U1" else [f for f in hit if os.path.exists(os.path.join(a.after, f))]
-        if u["id"] != "U1":
-            files += sorted(f for f in new_files if f.rsplit("/", 1)[0] == (u["files"][0].rsplit("/", 1)[0] if u["files"] else ""))
-        if files:
-            added.append({"id": f"R{n}", "reaudit_of": u["id"], "files": files, "producer_hint": u.get("producer_hint")})
-            n += 1
+        lines = lambda root: {common.norm(x) for x in open(os.path.join(root, rel), encoding="utf-8", errors="replace").read().splitlines() if x.strip()}
+        if lines(a.after) <= lines(os.path.join(a.run, "snap")):
+            only_cut.add(rel)
+    changed -= only_cut
+    u1 = next((u["files"] for u in base if u["id"] == "U1"), [])
+    files = [f for f in u1 if os.path.exists(os.path.join(a.after, f))] if changed & set(u1) else []
+    files += sorted(f for f in (changed - set(u1)) | new_files if os.path.exists(os.path.join(a.after, f)) and f not in files)
+    added = []
+    if files:
+        rid = f"R{sum(1 for u in us if u.get('reaudit_of')) + 1}"
+        added.append({"id": rid, "reaudit_of": "U1", "files": files, "producer_hint": "official-tool"})
+        os.makedirs(os.path.join(a.run, "audit"), exist_ok=True)
+        open(os.path.join(a.run, "audit", rid + ".prompt"), "w", encoding="utf-8").write(
+            triage.U1_PROMPT.format(files=", ".join(os.path.join(os.path.abspath(a.after), f) for f in files)) + "\n")
     jsave(units_p, us + added)
     common.refresh_unit_gaps(a.run)
-    print(f"{len(changed)} changed files; re-audit units: " + (", ".join(f"{x['id']}<-{x['reaudit_of']}({len(x['files'])})" for x in added) or "none"))
+    st = common.load_state(a.run)
+    st["reaudit_skipped_only_cut"] = sorted(only_cut)
+    common.save_state(a.run, st)
+    print(f"{len(changed)} changed files ({len(only_cut)} more only lost sentences — not re-audited); re-audit units: " + (", ".join(f"{x['id']}({len(x['files'])} files)" for x in added) or "none"))
+    return 0
+
+
+def confirm_links(a):
+    """Record the person's yes to «the real place is here» for top-level links that point inside a home AI folder."""
+    inv = jload(os.path.join(a.run, "inventory.json"))
+    known = {x["link"]: x for x in inv.get("linked_roots", [])}
+    cp = os.path.join(a.run, "links-confirmed.json")
+    yes = set(jload(cp, [])) if os.path.exists(cp) else set()
+    for link in a.link:
+        x = known.get(link) or known.get(os.path.abspath(common.expand(link)))
+        if not x:
+            print(f"refused: {link} is not a top-level link of the config root (run scan first)")
+            return 2
+        if x["status"] == "refused":
+            print(f"refused: {link} → {x['real']} is outside the home AI settings folders — it is never followed")
+            return 2
+        yes.add(x["real"])
+        print(f"confirmed: {link} → {x['real']}")
+    jsave(cp, sorted(yes))
+    print("run scan (steps.py prepare) again")
     return 0
 
 
@@ -456,11 +518,12 @@ def main():
     h = s.add_parser("hooks"); h.add_argument("--harness", required=True); h.add_argument("--run", required=True); h.add_argument("--observed")
     x = s.add_parser("contexts"); x.add_argument("--harness", required=True); x.add_argument("--run", required=True)
     n = s.add_parser("snap"); n.add_argument("--run", required=True)
-    u = s.add_parser("units"); u.add_argument("--run", required=True); u.add_argument("--max-files", type=int, default=40)
-    u.add_argument("--max-bytes", type=int, default=120000)
+    u = s.add_parser("units"); u.add_argument("--run", required=True); u.add_argument("--max-bytes", type=int, default=300000)
+    u.add_argument("--rubric")
+    cl = s.add_parser("confirm-links"); cl.add_argument("--run", required=True); cl.add_argument("--link", action="append", required=True)
     ra = s.add_parser("reaudit"); ra.add_argument("--run", required=True); ra.add_argument("--after", required=True)
     a = p.parse_args()
-    return {"reaudit": reaudit, "roots": roots, "decide": decide, "scan": scan, "hooks": hooks, "contexts": contexts, "snap": snap, "units": units}[a.cmd](a)
+    return {"confirm-links": confirm_links, "reaudit": reaudit, "roots": roots, "decide": decide, "scan": scan, "hooks": hooks, "contexts": contexts, "snap": snap, "units": units}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -9,18 +9,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`mirror-checkup`** — mirror → audit → improve. Two mirror prompts run byte-for-byte (hash-pinned in code
-  and tests); the audit lists everything a session reads, runs per unit over a frozen copy, finds conflicts per
-  entry point (session, agent, skill), and only binds an "official audit" label to one atomic finding at the
-  item's exact place. Every source sentence must say where it went; new text must be sourced; additions need a
-  dated user message and separate approval. Any gap makes the run `partial`, and a partial run never writes.
-  Backup restores only what it backed up. `ledger.py account` gives every finding a fate; leaving one unproposed is
-  allowed only for a real block (the audit said keep, the place is outside the copy, another tool owns it) — priority,
-  volume and "next round" are refused, and a meaning only a person can settle goes to the approval question.
-  Evaluated in five paid runs on one pre-cleanup copy (evals/README.md shape). The last found 15 of 15 known
-  problems, fully fixed 9 and partly fixed 3, and the rewritten lines made no new conflicts; the refusal of
-  deferral was confirmed in that run. Not fixed in that run: marking main-session rules so subagents do not
-  inherit them, two competing defaults for verification size, and promoting project memories to global.
+- **`ai-setup-detox`** (first published as `mirror-checkup`, then `ai-setup-cleanup`) — AI setup detox: audit instructions, memory and
+  skills, change only what the user approves after a backup, and, as a bonus, two mirror prompts (awards, agent
+  gallery) run byte-for-byte. The official audit tool covers the files every session reads; the skill's own check
+  covers only what it does not see (memory bodies, verification-size conflicts, rules inherited by subagents,
+  delegation pressure, every broken link, index bytes). A script picks which memory files the model reads and
+  records the rest as unread. Runners start in safe mode with a 5-minute prompt cache and only the tools they need;
+  re-audit is one runner over what changed; `steps.py` bundles each stretch of scripted work into one command; the
+  mirror does not run until the user sees its estimate. Any gap makes the run
+  `partial` (never applied), backups restore only what they backed up and now keep file permissions.
+  Sixth paid run on one pre-cleanup copy, mirror included: $7.06 (about $20 before; runner cache writes all 5-minute),
+  14 of 15 known problems found by the automatic grader (the 15th was named in other words), 7 fully and 3 partly
+  fixed, 16 new conflicts from shortened index descriptions. Below the preset bar ($5 and 15/15). Seventh run (item skeleton, draft rebuilt from items, approvals voided by
+  changed items, index meaning check): $5.58, but the draft checks never all passed, so nothing was applied;
+  the causes (whole-file items losing their whole-file flag after `fill`, and three others) are in `evals/README.md`.
+  Fixed since (not yet re-evaluated): whole-file items stay whole across rebuilds; an official «we keep it» in other words
+  («둡니다», «not applied») can be marked keep; `deviation` also clears a cited finding that was not followed; `fill`
+  follows a changed «new»; index lines that must shrink go to one rewrite runner through a worksheet and a checked apply;
+  `clean` also removes the runners' transcript folders.
+  After an independent review (not yet re-evaluated): approve and apply require the checks to have passed for those
+  exact items; an answer once used cannot approve other items, and a new message with the same words is a new answer;
+  apply writes an approved-only rebuild (so «보류» works), rolls back on any error or interrupt, refuses a changed file
+  it would delete, and records what it wrote so restore reverts only those, previewing first and never overwriting
+  later edits; a dropped ban sentence and a deleted ban line need their own approval, and «~하지 마라»·«avoid» count as
+  negation; copy mode never follows an import outside the copy; account lists summary-section and whole-file findings
+  and matches gap rows by full path; rebuilds keep only checked index rewrites, keep edits when they fail, and follow
+  a moved «lines».
+  After the recheck: copy mode judges every path by its real place (a linked folder inside the copy is not followed;
+  real mode treats only top-level linked folders of the config root as config, and apply refuses any write whose real
+  place is outside); a rewrite turned into a delete is checked for bans again; holding the index repair keeps the frozen
+  index in the approved-only tree; negation is read by stem rules (없습니다, 하지 못한다, 안한다, shouldn't …);
+  without a conversation record an answer must carry the items' tag (#6 characters of the checked items); whole-file
+  deletes holding a ban line are listed first; an index that only fits under 90 bytes a line asks to merge files instead.
+  After the eighth run: a line in the copy is fixed in the copy (a destination outside is a note, not «outside»); a
+  question item carries its recommendation and the scope mark cannot be edited away; merges for the index are proposed
+  as question items (links re-pointed); a «needs body» file gets a second gap pass with its whole body; the gap check
+  also looks at fixed procedures and broad trigger phrases in always-read files; runner caps are 1.3 × the estimate.
+  **v1 («light»):** the per-finding ledger, the check hash, the five draft checks and the index rewrite runner are gone
+  (scripts 6,599 → 4,009 lines). The conductor writes `items.json` (title, why, effect, tag, exact-text or line
+  changes); `steps.py propose` builds the draft, drops index lines of deleted files, lint-checks it against the frozen
+  copy and writes one proposal page with ban-line changes (removed, rewritten or added) on top; `steps.py apply --approve 전부|1,3|안 함` refuses
+  items changed since that page, rebuilds the approved items alone, backs up (owner-only), writes, and prints the changed
+  files and the undo command. Mirror and re-audit are optional, asked once with their estimates (API prices).
+  Tenth paid run on the same copy, mirror and re-audit on: real config unchanged, the copy not broken (new lint errors 0,
+  broken links 7 → 0), 14 of 15 found, base usage $3.84 ($5.58 with mirror and re-audit), 11 fully and 3 partly fixed.
 
 ### Changed
 

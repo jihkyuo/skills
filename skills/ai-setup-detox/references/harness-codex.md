@@ -12,20 +12,45 @@
   "ignorable_types": [],
   "config_root_env": "CODEX_HOME",
   "config_root_default": "~/.codex",
-  "global_files": ["AGENTS.md", "AGENTS.override.md"],
-  "user_globs": {"prompt": "prompts/*.md", "skill": "skills/*/SKILL.md"},
+  "global_files": [
+    "AGENTS.md",
+    "AGENTS.override.md"
+  ],
+  "user_globs": {
+    "prompt": "prompts/*.md",
+    "skill": "skills/*/SKILL.md"
+  },
   "memory_glob": "memories/*.md",
   "memory_dir_for_checkout": "memories/",
   "installed_skill_globs": [],
   "plugin_hook_globs": [],
-  "project_files": ["AGENTS.md", "AGENTS.override.md"],
-  "settings_files": [],
-  "never_read": ["config.toml", "auth.json"],
-  "doc_sources": [
-    {"id": "agents-md", "url": "https://developers.openai.com/codex/guides/agents-md", "allowed_domains": ["developers.openai.com", "openai.com"]}
+  "project_files": [
+    "AGENTS.md",
+    "AGENTS.override.md"
   ],
-  "default_limits": {"memory_index_max_lines": 200, "memory_index_max_bytes": 32768},
-  "ask_tool_names": []
+  "settings_files": [],
+  "never_read": [
+    "config.toml",
+    "auth.json"
+  ],
+  "doc_sources": [
+    {
+      "id": "agents-md",
+      "url": "https://developers.openai.com/codex/guides/agents-md",
+      "allowed_domains": [
+        "developers.openai.com",
+        "openai.com"
+      ]
+    }
+  ],
+  "default_limits": {
+    "memory_index_max_lines": 200,
+    "memory_index_max_bytes": 32768
+  },
+  "ask_tool_names": [],
+  "home_config_dirs": [
+    "~/.codex"
+  ]
 }
 ```
 
@@ -36,6 +61,8 @@
 - 유래 찾기(`messages.py origin`)는 아직 Claude Code 기록만 된다. Codex에서는 «유래 못 찾음»으로 적는다.
 
 ## 실행자
+
+`steps.py`의 시작·준비·검사·적용 묶음은 그대로 쓴다(`--harness` 이 파일). 실행자를 띄우는 묶음(`audit`·`reaudit`·`mirror`)은 위치 블록에 `runner`가 있어야 도는데 이 파일에는 없다 — Codex에는 공식 점검 도구도, 비용 출력도 없기 때문이다. 아래처럼 하나씩 띄우고, U1도 기준표로 돌린다(`audit/U1.prompt` 대신 `audit/U2.prompt`의 틀에 U1 파일을 넣는다).
 
 ```sh
 codex exec --sandbox read-only --skip-git-repo-check -C $RUN/snap - < $RUN/audit/U2.prompt

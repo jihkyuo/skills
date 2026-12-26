@@ -22,6 +22,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common  # noqa: E402
 
 TERMINAL = tuple(".。!?)」»』…다음함요됨임")
+INDEX_DESC = re.compile(r"^\s*[-*] \[[^\]]+\]\(([^)#\s]+)\)\s*(?:[—-]\s*(.*))?$")
+
+
+flips = common.flips
 
 
 def md_files(root):
@@ -63,6 +67,22 @@ def check(a):
     if a.baseline:
         base = {os.path.relpath(f, a.baseline) for f in md_files(a.baseline)}
         deleted = {os.path.basename(r)[:-3] for r in base - set(texts)}
+    if a.baseline:  # a rewritten index line must keep its meaning: not a cut, and no lost ban / limit / «all»
+        for r, text in texts.items():
+            bp = os.path.join(a.baseline, r)
+            if os.path.basename(r) != "MEMORY.md" or not os.path.exists(bp):
+                continue
+            old = {m.group(1): m.group(2).strip() for m in (INDEX_DESC.match(l) for l in open(bp, encoding="utf-8")) if m and m.group(2)}
+            for i, ln in enumerate(text.splitlines(), 1):
+                m = INDEX_DESC.match(ln)
+                if not m or not m.group(2) or m.group(1) not in old or common.norm(old[m.group(1)]) == common.norm(m.group(2)):
+                    continue
+                was, now = common.norm(old[m.group(1)]), common.norm(m.group(2))
+                if len(now) < len(was) and was.startswith(now.rstrip(" .…")):
+                    errors.append(f"{r}:{i}: index description cut short («{now[-30:]}» is the start of the old one) — rewrite the whole meaning")
+                lost = flips(was, pat["flip_classes"]) - flips(now, pat["flip_classes"])
+                if lost:
+                    errors.append(f"{r}:{i}: index description lost {sorted(lost)} («{was[:60]}» → «{now[:60]}») — keep the ban, limit or scope")
     for r, text in texts.items():
         lines = text.splitlines()
         stats["total_bytes"] += len(text.encode("utf-8"))
@@ -179,6 +199,18 @@ def conflicts(a, texts, pat):
             if inh:
                 out.append({"context": c["id"], "label": "main-session routing/verification rules inherited by an agent",
                             "a": inh[:3], "b": body[:1]})
+    # an always-read line that switches a heavy mode on when the person says certain everyday words (quoted phrases)
+    trig = re.compile(r"[\"“'«]([^\"”'»]{1,20})[\"”'»].{0,40}(같은|라는|이라는|하면|면\s*자동|시그널|신호).{0,40}(모드|전환|자동으로|켠다|들어간다)")
+    seen_t = set()
+    for c in ctx["contexts"]:
+        for f in c.get("always", []):
+            if "/memory/" in f or f in seen_t:
+                continue
+            seen_t.add(f)
+            for i, l in enumerate(texts.get(f, "").splitlines(), 1):
+                if trig.search(l):
+                    out.append({"context": c["id"], "label": "broad trigger phrase (everyday words switch a mode on)",
+                                "a": [f"{f}:{i} {l.strip()[:120]}"], "b": ["the same words occur in ordinary questions"]})
     files_of = {c["id"].split(":", 1)[1]: c.get("skill_files", []) for c in ctx["contexts"] if c["kind"] == "skill"}
     for p in ctx.get("skill_pairs", []):
         fa, fb = files_of.get(p["a"], []), files_of.get(p["b"], [])
