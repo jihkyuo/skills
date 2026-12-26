@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`ai-setup-detox`** (first published as `mirror-checkup`) — AI setup cleanup: audit instructions, memory and
+- **`ai-setup-detox`** (first published as `mirror-checkup`, then `ai-setup-cleanup`) — AI setup detox: audit instructions, memory and
   skills, change only what the user approves after a backup, and, as a bonus, two mirror prompts (awards, agent
   gallery) run byte-for-byte. The official audit tool covers the files every session reads; the skill's own check
   covers only what it does not see (memory bodies, verification-size conflicts, rules inherited by subagents,
@@ -20,8 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `partial` (never applied), backups restore only what they backed up and now keep file permissions.
   Sixth paid run on one pre-cleanup copy, mirror included: $7.06 (about $20 before; runner cache writes all 5-minute),
   14 of 15 known problems found by the automatic grader (the 15th was named in other words), 7 fully and 3 partly
-  fixed, 16 new conflicts from shortened index descriptions. Below the preset bar ($5 and 15/15); holes found are in
-  `evals/README.md`.
+  fixed, 16 new conflicts from shortened index descriptions. Below the preset bar ($5 and 15/15). Seventh run (item skeleton, draft rebuilt from items, approvals voided by
+  changed items, index meaning check): $5.58, but the draft checks never all passed, so nothing was applied;
+  the causes (whole-file items losing their whole-file flag after `fill`, and three others) are in `evals/README.md`.
 
 ### Changed
 
