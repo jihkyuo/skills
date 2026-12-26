@@ -134,6 +134,28 @@ class Draft(unittest.TestCase):
         self.assertIn("불확실하면 묻는다", g, "line 7 is no longer deleted")
         self.assertNotIn("설명은 쉽게", g, "line 8 is")
 
+    def test_holding_the_index_repair_still_builds_the_approved_tree(self):
+        """Recheck #3: with the index repair held, the approved-only tree still changed the index, so coverage refused."""
+        run("draft.py", "skeleton", "--run", self.r)
+        run("draft.py", "apply", "--run", self.r)
+        I = os.path.join(self.r, "items.jsonl")
+        run("ledger.py", "index-fix", "--run", self.r, "--before", os.path.join(self.r, "snap"), "--after", os.path.join(self.r, "draft"),
+            "--out", os.path.join(self.r, "items-index.jsonl"))
+        rows = [json.loads(l) for l in open(I)] + [json.loads(l) for l in open(os.path.join(self.r, "items-index.jsonl"))]
+        write(I, "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows))
+        run("ledger.py", "fill", "--run", self.r, "--items", I, "--after", os.path.join(self.r, "draft"))
+        import hashlib
+        st = {x["id"]: ("hold" if x.get("kind") == "index-repair" else "approve") for x in rows}
+        ap = write(os.path.join(self.r, "approvals.json"), json.dumps({"items_sha256": hashlib.sha256(open(I, "rb").read()).hexdigest(), "status": st}))
+        out_d = os.path.join(self.r, "draft-approved")
+        code, out = run("draft.py", "apply", "--run", self.r, "--approvals", ap, "--out", out_d)
+        self.assertEqual(code, 0, out)
+        self.assertIn("index repair not approved", out, "the dangling index lines are named")
+        self.assertEqual(open(os.path.join(out_d, M + "MEMORY.md")).read(), open(os.path.join(self.r, "snap", M + "MEMORY.md")).read())
+        code, out = run("ledger.py", "coverage", "--run", self.r, "--items", I, "--before", os.path.join(self.r, "snap"), "--after", out_d,
+                        "--approvals", ap)
+        self.assertEqual(code, 0, out)
+
     def test_index_worksheet_and_checked_answers(self):
         """The index rewrite goes through a worksheet (only the lines that must shrink) and a checked apply."""
         import datetime
@@ -145,11 +167,19 @@ class Draft(unittest.TestCase):
         write(os.path.join(d, M + "MEMORY.md"), "\n".join(lines) + "\n")
         for i in range(5):
             write(os.path.join(d, M + f"t{i}.md"), f"---\nname: t{i}\ndescription: 짧은 설명 {i}\n---\n본문\n")
-        json.dump({"checked_on": datetime.date.today().isoformat(), "values": {"memory_index_max_lines": 200, "memory_index_max_bytes": 500}},
+        json.dump({"checked_on": datetime.date.today().isoformat(), "values": {"memory_index_max_lines": 200, "memory_index_max_bytes": 330}},
+                  open(lim, "w"))
+        code, out = run("draft.py", "index-sheet", "--run", self.r, "--limits", lim)
+        sheet = json.load(open(os.path.join(self.r, "index-sheet.json")))
+        self.assertTrue(sheet.get("merge_needed"), "decision 3: under a 90-byte cap, cutting every line is not the answer — ask to merge")
+        self.assertEqual(sheet["lines"], [])
+        self.assertIn("merge", out)
+        json.dump({"checked_on": datetime.date.today().isoformat(), "values": {"memory_index_max_lines": 200, "memory_index_max_bytes": 650}},
                   open(lim, "w"))
         code, out = run("draft.py", "index-sheet", "--run", self.r, "--limits", lim)
         self.assertEqual(code, 0, out)
         sheet = json.load(open(os.path.join(self.r, "index-sheet.json")))
+        self.assertGreaterEqual(sheet["lines"][0]["max_bytes"], 90)
         self.assertEqual([x["target"] for x in sheet["lines"]], ["go.md"], "only the lines that must shrink are on the sheet")
         cap = sheet["lines"][0]["max_bytes"]
         ans = os.path.join(self.r, "answers.json")

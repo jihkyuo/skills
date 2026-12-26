@@ -141,6 +141,19 @@ def apply(a):
         if live and rel not in bman["files"]:
             print(f"refused: {rel} is not in the backup (not editable)")
             return 4
+    inv_p = os.path.join(a.run, "inventory.json")
+    inv = j(inv_p) if os.path.exists(inv_p) else {}
+    roots = [os.path.realpath(r) for r in [inv.get("config_root")] + inv.get("checkouts", []) + [x["real"] for x in inv.get("linked_roots", [])] if r]
+    inside = lambda p: any(p == r or p.startswith(r + os.sep) for r in roots)
+    for rel, live, _, _ in targets:  # the real place of every write must be inside the config root (links included)
+        where = os.path.realpath(live) if live else os.path.realpath(os.path.dirname(live_for(a.run, rel) or "/"))
+        if roots and not inside(where):
+            print(f"refused: {rel} would be written at {where}, outside the config root — nothing written")
+            return 4
+    for rel in deleted:
+        if roots and not inside(os.path.realpath(snap[rel]["live"])):
+            print(f"refused: {rel} (to delete) is outside the config root — nothing written")
+            return 4
     for rel in deleted:
         live = snap[rel]["live"]
         if os.path.exists(live) and common.sha256_file(live) != snap[rel]["sha256"]:

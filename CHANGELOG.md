@@ -35,6 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   negation; copy mode never follows an import outside the copy; account lists summary-section and whole-file findings
   and matches gap rows by full path; rebuilds keep only checked index rewrites, keep edits when they fail, and follow
   a moved «lines».
+  After the recheck: copy mode judges every path by its real place (a linked folder inside the copy is not followed;
+  real mode treats only top-level linked folders of the config root as config, and apply refuses any write whose real
+  place is outside); a rewrite turned into a delete is checked for bans again; holding the index repair keeps the frozen
+  index in the approved-only tree; negation is read by stem rules (없습니다, 하지 못한다, 안한다, shouldn't …);
+  without a conversation record an answer must carry the items' tag (#6 characters of the checked items); whole-file
+  deletes holding a ban line are listed first; an index that only fits under 90 bytes a line asks to merge files instead.
 
 ### Changed
 

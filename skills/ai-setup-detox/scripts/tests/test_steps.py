@@ -92,5 +92,20 @@ class Steps(unittest.TestCase):
         self.assertTrue(os.path.exists(other), "nothing else is touched")
 
 
+    def test_index_size_waits_on_the_merge_question(self):
+        """Decision 3: an index that cannot fit without cutting meaning goes to the gate-2 merge question; only that error waits."""
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import steps
+        r = tmpdir()
+        M = "config/projects/-w/memory/MEMORY.md"
+        errs = [f"{M}:115: index over the limit (200 lines / 25000 bytes) — 18 lines from here are never read",
+                f"{M}: index uses 120/200 lines, 24000/25000 bytes — keep it under 80%", "config/CLAUDE.md:3: broken link [[x]]"]
+        self.assertEqual(steps.lint_waiting(r, errs), ([], errs), "no merge question pending: nothing is excused")
+        write(os.path.join(r, "index-sheet.json"), json.dumps({"merge_needed": True, "files": {M: {"merge_needed": True}}, "lines": []}))
+        waiting, rest = steps.lint_waiting(r, errs)
+        self.assertEqual(len(waiting), 2)
+        self.assertEqual(rest, ["config/CLAUDE.md:3: broken link [[x]]"], "every other error still blocks")
+
+
 if __name__ == "__main__":
     unittest.main()

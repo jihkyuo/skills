@@ -313,6 +313,16 @@ def wait(a):
 
 
 # ---------------------------------------------------------------------------- check / apply
+def lint_waiting(run, errors):
+    """(waiting, rest): index-size errors of an index whose rewrite sheet asked for a merge wait on that gate-2 question;
+    every other error still blocks the proposal."""
+    p = os.path.join(run, "index-sheet.json")
+    files = {k for k, v in (json.load(open(p, encoding="utf-8")).get("files", {}) if os.path.exists(p) else {}).items() if v.get("merge_needed")}
+    size = re.compile(r"index over the limit|keep it under 80%")
+    waiting = [e for e in errors if size.search(e) and e.split(":", 1)[0] in files]
+    return waiting, [e for e in errors if e not in waiting]
+
+
 def check(a):
     run = a.run
     items = a.items or os.path.join(run, "items.jsonl")
@@ -323,9 +333,17 @@ def check(a):
     code, _ = py("lint.py", "check", "--root", draft, "--baseline", snap, "--limits", os.path.join(run, "limits.json"),
                  "--contexts", os.path.join(run, "contexts.json"), "--json", os.path.join(run, "lint-draft.json"), "--max-warnings", "0", quiet=True)
     ld = json.load(open(os.path.join(run, "lint-draft.json")))
-    print(f"[lint.py check] errors {len(ld['errors'])} · conflict candidates {len(ld['candidates'])} (all in lint-draft.json)"
-          + "".join(f"\n  {e[:200]}" for e in ld["errors"][:6]))
-    results.append(code)
+    waiting, rest = lint_waiting(run, ld["errors"])
+    print(f"[lint.py check] errors {len(rest)} · conflict candidates {len(ld['candidates'])} (all in lint-draft.json)"
+          + "".join(f"\n  {e[:200]}" for e in rest[:6])
+          + (f"\n  waiting on the merge question (gate 2): {len(waiting)} index-size error(s) — the proposal asks it" if waiting else ""))
+    results.append(1 if rest else 0)
+    if not waiting and os.path.exists(os.path.join(run, "questions.md")):
+        os.remove(os.path.join(run, "questions.md"))
+    if waiting:
+        open(os.path.join(run, "questions.md"), "w", encoding="utf-8").write(
+            "- 메모리 목차가 줄마다 90바이트 아래로 깎아야만 한도에 든다. 뜻을 잃지 않게 비슷한 주제 파일을 하나로 합칠까요? "
+            "(합칠 후보는 진행자가 제안한다. 합치지 않으면 목차 뒤쪽 줄이 세션 시작에 읽히지 않는다.)\n")
     results.append(py("ledger.py", "check", "--run", run, "--items", items, tail=15)[0])
     results.append(py("ledger.py", "coverage", "--run", run, "--items", items, "--before", snap, "--after", draft, tail=15)[0])
     results.append(py("ledger.py", "account", "--run", run, "--items", items, "--not-proposed", notp, tail=15)[0])
@@ -339,6 +357,7 @@ def check(a):
             os.remove(ok_p)
     else:  # what gate 2 may show: these exact items passed every check
         json.dump({"items_sha256": common.sha256_file(items)}, open(ok_p, "w"))
+        print(f"answer tag for these items: #{common.sha256_file(items)[:6]} (needed in the answer when the harness cannot read the conversation)")
     print(f"draft checks: {len(results) - bad}/{len(results)} pass" + ("" if not bad else " — fix and run check again")
           + f"; files: {os.path.join(run, 'proposal.md')} (four cells), {os.path.join(run, 'accounting.md')}, {os.path.join(run, 'render.md')}")
     return 1 if bad else 0
@@ -399,6 +418,10 @@ def index(a):
         if attempt == 1:
             py("draft.py", "index-sheet", "--run", run, tail=4)
         sheet = json.load(open(os.path.join(run, "index-sheet.json"), encoding="utf-8"))
+        if sheet.get("merge_needed") and not sheet["lines"]:
+            print("index: the description cap would be under 90 bytes — no rewrite. Put «merge similar topic files» to the user "
+                  "at gate 2 (with the candidates), apply that, then run draft and index again")
+            return 0
         lines = sheet["lines"]
         retry = ""
         if attempt == 2:
@@ -441,7 +464,8 @@ def index(a):
         if code == 0:
             break
     left = json.load(open(os.path.join(run, "index-refused.json"), encoding="utf-8"))
-    print(f"index: {len(left)} lines still refused" + (" — rewrite those few yourself in RUN/draft, then draft" if left else " — now run draft"))
+    print(f"index: {len(left)} lines still refused" + (" — write their new text to an answers file ({\"<target>\": \"…\"}) and run draft.py index-apply --answers it "
+                                                   "(hand edits in RUN/draft are dropped by the next rebuild), then draft" if left else " — now run draft"))
     return 0
 
 

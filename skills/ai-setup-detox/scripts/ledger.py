@@ -465,7 +465,7 @@ def fill(a):
             if not us:
                 notes.append(f"{it.get('id')}: no fragments at {it['file']} {it.get('lines', '')}")
         us = [by_id[x] for x in it.get("units", []) if x in by_id]
-        if it.get("action") == "지움" and us and not it.get("whole") and (it.get("filled") in (None, "flips")):
+        if it.get("action") == "지움" and us and not it.get("whole"):  # always, whatever filled the item before
             # deleting a line that holds a ban / limit / «all» is shown and approved on its own (whole-file deletes are not)
             it["dropped_flips"] = sorted(set().union(*(flips(common.norm(u["text"]), pat["flip_classes"]) for u in us)))
             it["filled"] = "flips"
@@ -543,7 +543,7 @@ def ids_of(spec, known):
     return out
 
 
-def reply_in_transcripts(reply, harness_path, used=None):
+def reply_in_transcripts(reply, harness_path):
     import messages  # same folder
     loc = common.harness(harness_path)
     rows, stats = [], {"lines": 0, "bad_json": 0, "other": 0, "unknown": __import__("collections").Counter(),
@@ -553,7 +553,6 @@ def reply_in_transcripts(reply, harness_path, used=None):
             messages.PARSERS[loc["transcript_format"]](f, loc, rows, stats)
         except messages.Stop:
             continue
-    used = set(used or ())
     for r in sorted(rows, key=lambda r: r.get("ts", ""), reverse=True):  # the newest message with these words
         # "auto" = a non-interactive run (claude -p): the person running it typed that turn
         if r["kind"] in ("human", "auto") and r["text"].strip() == reply.strip():
@@ -568,10 +567,11 @@ def approve(a):
     # rewrites that drop or add a negation / «only» / «all» are never covered by «전부 승인»
     sep = {i["id"] for i in items if i.get("dropped_flips") or i.get("separate_approval")}
     reply = open(a.reply_file, encoding="utf-8").read()
+    TAG = re.compile(r"\s*#([0-9a-f]{6})\b")
     status = {}
     try:
         for line in reply.splitlines():
-            line = line.strip()
+            line = TAG.sub("", line).strip()  # «전부 승인 #a1b2c3»: the tag is not part of the grammar
             if re.fullmatch(r"전부 승인|approve all", line):
                 for i in ids:
                     if i not in adds and i not in sep:
@@ -607,6 +607,12 @@ def approve(a):
     if not os.path.exists(ok_p) or json.load(open(ok_p)).get("items_sha256") != items_sha:
         print("refused: the checks have not passed for these exact items (RUN/check.ok) — run the checks, show that proposal, then ask")
         return 5
+    if not a.harness:  # no transcript to tell answers apart: the answer names the checked items by their tag
+        tags = TAG.findall(reply)
+        if items_sha[:6] not in tags:
+            print(f"refused: without the conversation record, the answer must carry the tag of the items it approves: "
+                  f"#{items_sha[:6]} (e.g. «전부 승인 #{items_sha[:6]}») — an answer for other items has another tag")
+            return 5
     src = reply_in_transcripts(reply, a.harness) if a.harness else None
     answer = (src["id"] if src else None) or "text:" + common.sha256_bytes(reply.strip().encode())
     log_p = os.path.join(a.run, "approvals-log.jsonl")
@@ -780,12 +786,30 @@ def proposal(a):
     ok = sorted((i for i in items if not i.get("held")), key=lambda i: (order.index(i["action"]) if i.get("action") in order else 9, i["id"]))
     cut = lambda t, n=300: (re.sub(r"\s+", " ", t or "").strip()[:n] + ("…" if len(re.sub(r"\s+", " ", t or "").strip()) > n else ""))
     out = [f"# 제안 — 항목 {len(items)}개 (보류 {len(held)})", ""]
+    qp = os.path.join(a.run, "questions.md")
+    if os.path.exists(qp):  # questions the checks left for gate 2 (e.g. merging topic files so the index fits)
+        out += ["## 관문 ②에서 먼저 물을 것", "", open(qp, encoding="utf-8").read().strip(), ""]
     head = None
     for it in ok + held:
         sect = "보류" if it.get("held") else ("새로 더하는 줄 (하나씩 따로 승인)" if it.get("action") == "더함" else it.get("action"))
         if sect != head:
             out += ["", f"## {sect}", ""]
             head = sect
+            if sect == "지움":  # whole-file deletes are approved with the rest, but the ones holding a ban / limit are shown first
+                pat = common.patterns()["flip_classes"]
+                flagged = []
+                for x in ok:
+                    if x.get("action") != "지움" or not (x.get("whole") or (x.get("file") and not x.get("lines"))):
+                        continue
+                    lines = [u for u in (units[v] for v in x.get("units", []) if v in units) if flips(common.norm(u["text"]), pat)]
+                    if lines:
+                        flagged.append((x, lines))
+                if flagged:
+                    out += [f"**금지·범위어가 든 줄이 있는 통째 지움 {len(flagged)}개** — 파일째 지우면 이 줄들도 사라진다:", ""]
+                    for x, lines in flagged:
+                        out.append(f"- [{x['id']}] {x['file']}: " + " / ".join(f"«{cut(u['text'], 120)}» ({u['lines'][0]}줄)" for u in lines[:3])
+                                   + (f" 외 {len(lines) - 3}줄" if len(lines) > 3 else ""))
+                    out.append("")
         us = [units[u] for u in it.get("units", []) if u in units]
         where = ", ".join(sorted({f"{u['file']}:{u['lines'][0]}" for u in us})) or it.get("dest") or "-"
         quotes = [cut(finds[e["finding"]]["claim"], 200) for e in it.get("evidence") or [] if e.get("finding") in finds]
@@ -1046,6 +1070,7 @@ def account(a):
     np_file = {x["file"]: x for x in notp if x.get("file")}
     np_lint = [(x["lint"], x) for x in notp if x.get("lint")]
     rows, missing, refused = [], 0, {}
+    needs_body = []  # every gap runner's «본문 필요» rows, saved once after all of them
 
     def not_proposed(e, kind, key, finding=None):
         """(fate, is_missing) for a «not proposed» line: a real block, or refused and counted missing."""
@@ -1098,7 +1123,6 @@ def account(a):
         al_p = os.path.join(a.run, "aliases.json")
         aliases = json.load(open(al_p)) if os.path.exists(al_p) else {}
         snap_rels = set(json.load(open(os.path.join(a.run, "snap.json")))) if os.path.exists(os.path.join(a.run, "snap.json")) else set()
-        needs_body = []
         for r in _draft.gap_rows(done[:-5] + ".out", aliases):
             if r["verdict"] == "판정" or (r["verdict"] == "그대로" and not re.search(r"본문\s*(이\s*)?(필요|확인)", r.get("raw", ""))):
                 continue
@@ -1114,8 +1138,10 @@ def account(a):
                 f_ = tail[0] if len(tail) == 1 else None
             r["file"] = f_ or r["file"]
             r["row"] = r.get("raw", "")
-            # the exact file (and line): a row about one repo's CLAUDE.md is not handled by another file of that name
-            ids = (items_at(f_, r["line"], r["line"]) if r["line"] else items_at(f_)) if f_ else []
+            # the exact file (and line): a row about one repo's CLAUDE.md is not handled by another file of that name.
+            # A row with no line: only a whole-file item, or (a one-rule memory file) any item in that file.
+            small = f_ and "/memory/" in f_ and not f_.endswith("MEMORY.md")
+            ids = (items_at(f_, r["line"], r["line"]) if r["line"] else (items_at(f_) if small else [])) if f_ else []
             ids = sorted(set(ids) | {i for f2, s2, e2, i in by_place if f_ and f2 == f_ and i in whole_ids})
             if ids:
                 fate = fate_of(ids)
@@ -1126,10 +1152,11 @@ def account(a):
                 fate, missing = "**빠짐**", missing + 1
             rows.append((f"{name}:{r['file']}", f"기준표 «{r['verdict']}»", r["row"][:110], fate))
             continue
-        if needs_body:
-            st = common.load_state(a.run)
-            st.setdefault("unread", {})["needs_body"] = sorted(set(needs_body))
-            common.save_state(a.run, st)
+
+    if needs_body:
+        st = common.load_state(a.run)
+        st.setdefault("unread", {})["needs_body"] = sorted(set(needs_body))
+        common.save_state(a.run, st)
     lp = os.path.join(a.run, "lint-before.json")
     if os.path.exists(lp) and a.scope != "reaudit":
         lint = json.load(open(lp))

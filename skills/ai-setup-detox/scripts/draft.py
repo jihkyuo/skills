@@ -52,7 +52,9 @@ def gap_rows(path, aliases):
             continue
         cells = [c.strip(" `") for c in ln.strip().strip("|").split("|")]
         if idx is None:
-            idx = {k: next((i for i, c in enumerate(cells) if c == k), None) for k in ("파일", "줄", "판정", "종류", "이유")}
+            names = {"파일": ("파일", "file"), "줄": ("줄", "line"), "판정": ("판정", "verdict"), "종류": ("종류", "kind", "type"),
+                     "이유": ("이유", "reason", "why")}  # the rubric asks for Korean headers; English ones are read too
+            idx = {k: next((i for i, c in enumerate(cells) if c.lower() in v), None) for k, v in names.items()}
             if idx["파일"] is None or idx["판정"] is None:
                 idx = {}
             continue
@@ -295,8 +297,8 @@ def merge_edits(items, edits):
         if e.get("drop"):
             by.pop(i, None)
         elif i in by:
-            if "lines" in e or "file" in e:
-                for k in DERIVED:
+            if "lines" in e or "file" in e or ("action" in e and e["action"] != by[i].get("action")):
+                for k in DERIVED:  # another place or another kind of change: the derived cells are redone
                     if k not in e:
                         by[i].pop(k, None)
             if e.get("new") is not None and "fate" not in e and by[i].get("filled") != "fate":
@@ -310,8 +312,10 @@ def merge_edits(items, edits):
     return [by[i] for i in order if i in by]
 
 
-def build(run, items, target):
-    """Rebuild TARGET from RUN/snap with ITEMS. Built aside and swapped in, so a failure leaves the old tree whole."""
+def build(run, items, target, index_units=None):
+    """Rebuild TARGET from RUN/snap with ITEMS. Built aside and swapped in, so a failure leaves the old tree whole.
+    INDEX_UNITS (approved-only builds): the index lines allowed to change — the units of approved index-repair items;
+    every other index line stays as frozen, even when its file goes (those are reported as dangling)."""
     snap = os.path.join(run, "snap")
     tmp = target.rstrip("/") + ".building"
     if os.path.exists(tmp):
@@ -365,13 +369,20 @@ def build(run, items, target):
     names = {os.path.basename(r) for r in gone}
     rw_p = os.path.join(run, "index-rewrites.json")
     rewrites = json.load(open(rw_p, encoding="utf-8")) if os.path.exists(rw_p) else {}
+    dangling = []
     for rel in ledger.index_files(snap):  # the index: the frozen one + your checked rewrites − lines whose file is gone
         p = os.path.join(tmp, rel)
         d = os.path.dirname(p)
         repl = rewrites.get(rel, {})
+        uid_at = {u["lines"][0]: u["uid"] for u in units.get(rel, [])}
         out = []
-        for e in open(p, encoding="utf-8").read().split("\n"):
+        for n, e in enumerate(open(p, encoding="utf-8").read().split("\n"), 1):
             m = ledger.INDEX_LINE.match(e)
+            if m and index_units is not None and uid_at.get(n) not in index_units:
+                if os.path.basename(m.group(1)) in names or not os.path.exists(os.path.join(d, m.group(1))):
+                    dangling.append(f"{rel}:{n} {m.group(1)}")
+                out.append(e)  # not approved to change: stays as frozen
+                continue
             if m and (os.path.basename(m.group(1)) in names or not os.path.exists(os.path.join(d, m.group(1)))):
                 continue
             if m and m.group(2) and m.group(1) in repl:
@@ -381,6 +392,9 @@ def build(run, items, target):
     if os.path.exists(target):
         shutil.rmtree(target)
     os.replace(tmp, target)
+    if dangling:
+        print(f"index repair not approved: {len(dangling)} index lines stay although their file goes — "
+              + ", ".join(dangling[:5]) + (" …" if len(dangling) > 5 else ""))
     return gone, edits, appends, skipped
 
 
@@ -390,9 +404,13 @@ def apply(a):
     edits_p = a.edits or os.path.join(run, "items-edits.jsonl")
     items = jl(items_p)
     if a.approvals:  # the tree to write to the live files: approved items only, items.jsonl untouched
+        if not os.path.exists(a.approvals):
+            print("refused: no approval recorded (ledger.py approve) — no approved-only tree built")
+            return 4
         status = json.load(open(a.approvals, encoding="utf-8"))["status"]
         chosen = [it for it in items if status.get(it.get("id")) == "approve"]
-        gone, edits, appends, skipped = build(run, chosen, a.out or os.path.join(run, "draft-approved"))
+        idx_ok = {u for it in chosen if it.get("kind") == "index-repair" for u in it.get("units", [])}
+        gone, edits, appends, skipped = build(run, chosen, a.out or os.path.join(run, "draft-approved"), index_units=idx_ok)
         print(f"approved-only tree: {len(chosen)} of {len(items)} items, {len(gone)} files removed, {len(edits)} files edited")
         return 0
     if os.path.exists(edits_p):
@@ -407,6 +425,9 @@ def apply(a):
     print(f"draft rebuilt: {len(items)} items, {len(gone)} files removed, {len(edits)} files edited, {len(appends)} destinations"
           + (f"; skipped {len(skipped)} (" + ", ".join(skipped[:8]) + (" …" if len(skipped) > 8 else "") + ")" if skipped else ""))
     return 0
+
+
+MIN_CAP = 90  # bytes per description below which rewriting is refused in favour of merging (index-plan uses the same bar)
 
 
 def index_entries(path):
@@ -441,6 +462,12 @@ def index_sheet(a):
                 hi = c - 1
         cap = lo
         over = [e for e in es if len(e["desc"].encode()) > cap] if size > tb else []
+        if over and cap < MIN_CAP:  # every line squeezed under ~30 Korean characters loses meaning: merging is the call to ask
+            sheet["merge_needed"] = True
+            sheet["files"][rel] = {"bytes": size, "target_bytes": tb, "cap": cap, "merge_needed": True}
+            print(f"{rel}: {size} bytes (target {tb}) · cap would be {cap} bytes (< {MIN_CAP}) — do not rewrite; ask at gate 2 to merge "
+                  f"similar topic files (or drop more lines), then run draft and index again")
+            continue
         lines_over = len(text.splitlines()) > tl
         sheet["files"][rel] = {"bytes": size, "target_bytes": tb, "cap": cap, "lines_over_target": lines_over}
         d = os.path.dirname(p)

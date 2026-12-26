@@ -120,20 +120,25 @@ def sensitive(name, pats):
     return any(fnmatch.fnmatch(name, p) for p in pats)
 
 
-def classify(path, base, rel, kind, owner, loaded, pats, allowed_roots):
-    """lstat first; never follow a link without re-judging its real target."""
+def classify(path, base, rel, kind, owner, loaded, pats, allowed_roots, copy_mode=False):
+    """lstat first; never follow a link without re-judging its real target. «Inside» is judged on the real path, so a
+    linked folder on the way (not only a linked file) cannot lead out. In copy mode, a real path outside the copy is
+    not even read."""
     item = {"path": path, "rel": rel, "kind": kind, "owner": owner, "loaded": loaded, "link": False}
     try:
         st = os.lstat(path)
     except OSError as e:
         return dict(item, readable=False, editable=False, sensitive=False, why=f"lstat: {e.strerror}")
-    real = path
-    if stat.S_ISLNK(st.st_mode):
-        item["link"] = True
-        real = os.path.realpath(path)
+    real = os.path.realpath(path)  # the file or any folder on the way may be a link
+    item["link"] = stat.S_ISLNK(st.st_mode) or real != os.path.abspath(path)
+    if item["link"]:
         item["real"] = real
     is_sens = sensitive(os.path.basename(path), pats) or sensitive(os.path.basename(real), pats)
-    inside = any(real == r or real.startswith(r + os.sep) for r in allowed_roots)
+    roots = [os.path.realpath(r) for r in allowed_roots]
+    inside = any(real == r or real.startswith(r + os.sep) for r in roots)
+    if copy_mode and not inside and not is_sens:
+        return dict(item, readable=False, editable=False, sensitive=False,
+                    why="real path outside the copy (a link on the way) — not read in copy mode")
     if is_sens:
         return dict(item, readable=False, editable=False, sensitive=True, why="secret-shaped name (not opened)")
     if not os.path.isfile(real):
@@ -169,11 +174,18 @@ def scan(a):
     checkouts = [c["path"] for c in roots_data["candidates"] if c["decision"] == "included" and c["exists"]]
     allowed = [croot] + checkouts
     copy_mode = bool(roots_data.get("copy_mode"))
+    linked_roots = []
+    if not copy_mode and os.path.isdir(croot):  # real mode: a linked folder at the top of the config root is the agent's own
+        for e in sorted(os.listdir(croot)):  # layout (it reads and writes there itself); deeper links stay read-only
+            p = os.path.join(croot, e)
+            if os.path.islink(p) and os.path.isdir(p):
+                linked_roots.append({"link": p, "real": os.path.realpath(p)})
+                allowed.append(os.path.realpath(p))
     items, seen_real, not_followed = [], {}, []
 
     def add(path, base, prefix, kind, owner, loaded):
         rel = prefix + os.path.relpath(path, base)
-        it = classify(path, base, rel, kind, owner, loaded, pats, allowed)
+        it = classify(path, base, rel, kind, owner, loaded, pats, allowed, copy_mode)
         key = it.get("real", path)
         if key in seen_real:
             seen_real[key].setdefault("also", []).append(rel)
@@ -221,7 +233,7 @@ def scan(a):
             p = os.path.join(base, s)
             if os.path.lexists(p):
                 add(p, base, "config/" if base == croot else f"repo/{encode(base)}/", "settings", "user", "always")
-    jsave(os.path.join(a.run, "inventory.json"), {"config_root": croot, "checkouts": checkouts, "items": items, "copy_mode": copy_mode})
+    jsave(os.path.join(a.run, "inventory.json"), {"config_root": croot, "checkouts": checkouts, "items": items, "copy_mode": copy_mode, "linked_roots": linked_roots})
     gaps = [{"kind": "unreadable", "detail": f"{it['rel']}: {it['why']}"} for it in items
             if not it["readable"] and not it["sensitive"] and it["kind"] not in ("settings", "installed-skill")] + not_followed
     st = common.set_gaps(a.run, "scan", gaps)
