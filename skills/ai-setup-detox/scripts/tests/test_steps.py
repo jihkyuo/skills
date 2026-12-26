@@ -1,4 +1,4 @@
-"""steps.py wiring with a zero-cost stand-in for the runner command: start → prepare → audit → findings → cost → clean."""
+"""steps.py wiring with a zero-cost stand-in for the runner command: start → prepare → audit → propose → apply → cost → clean."""
 import json
 import os
 import sys
@@ -14,9 +14,6 @@ table = "| 파일 | 줄 | 판정 | 종류 | 이유 |\\n|---|---|---|---|---|\\n|
 if "본문 전체로 다시 보는 두 번째 점검" in prompt:
     table = "| 파일 | 줄 | 판정 | 종류 | 이유 |\\n|---|---|---|---|---|\\n| M1/go.md | 5 | 그대로 | 전역 승격 | 이 레포 전용 |"
 res = table if "빈 곳 점검" in prompt else "| # | 위치 | 권고 |\\n|---|---|---|\\n| 1 | CLAUDE.md:3 | flag |"
-if "메모리 목차 줄의 설명을 다시 쓴다" in prompt:
-    lines = json.loads(prompt[prompt.index("["): prompt.rindex("]") + 1])
-    res = json.dumps({x["target"]: "다시: " + x["now"][:8].strip() for x in lines}, ensure_ascii=False)
 open(sys.argv[-1] if sys.argv[-1].endswith(".argv") else "/dev/null", "w").write(" ".join(sys.argv))
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.01, "num_turns": 1, "result": res,
                   "usage": {"input_tokens": 3, "cache_read_input_tokens": 10, "output_tokens": 5,
@@ -44,7 +41,9 @@ class Steps(unittest.TestCase):
             "estimate": {"bytes_per_token": 1.8, "runner_base_tokens": 5000, "official_base_tokens": 60000, "official_turns": 6,
                          "official_out": 16000, "rubric_out": 10000, "mirror_out": {"awards": 4000, "gallery": 14000}},
             "mirror_guide": "대화 {human}건 {first}~{last}, 후보 {picked}",
-            "default_limits": {"memory_index_max_lines": 200, "memory_index_max_bytes": 300}})
+            "doc_sources": [{"id": "memory", "url": "file://" + write(os.path.join(d, "doc", "memory.txt"),
+                             "Claude loads the first 200 lines or 25KB of MEMORY.md at the start of a session.\n"), "allowed_domains": [""]}],
+            "default_limits": {"memory_index_max_lines": 200, "memory_index_max_bytes": 25000}})
         code, out = run("steps.py", "start", "--harness", h, "--copy", cfg)
         self.assertEqual(code, 0, out)
         r = next(l[4:] for l in out.splitlines() if l.startswith("RUN="))
@@ -53,29 +52,39 @@ class Steps(unittest.TestCase):
         code, out = run("steps.py", "prepare", "--run", r)
         self.assertEqual(code, 0, out)
         self.assertIn("| U2 | rubric |", out, "the flagged memory gets a gap unit")
+        self.assertIn("ask once (usage at API prices — on a subscription it only uses the plan's limit)", out)
+        self.assertIn("re-audit after the fix", out)
+        self.assertIn("mirror (awards + gallery post)", out, "the optional ones are asked together, with their estimates")
         code, out = run("steps.py", "audit", "--run", r, "--budget", "10")
         self.assertEqual(code, 0, out)
         f = open(os.path.join(r, "findings.md")).read()
-        self.assertIn("pr-7-state.md | 지움", f)
+        self.assertIn("M1/pr-7-state.md | 2 | 지움", f, "what the gap runner said, as text")
+        self.assertIn("`M1/` = `config/" + MEM + "/`", f)
         bp = os.path.join(r, "audit", "U2b.prompt")
         self.assertTrue(os.path.exists(bp), "a «본문 필요» row starts a second pass with the whole body")
         self.assertIn("그냥 한다.", open(bp).read(), "with that file's body")
-        self.assertTrue(os.path.exists(os.path.join(r, "audit", "U2b.done")), "and it runs within the same audit")
+        self.assertIn("## U2b", f, "and it runs within the same audit")
         meta = json.load(open(os.path.join(r, "audit", "U2.meta.json")))
         self.assertEqual(meta["cmd"][2:6], ["--b", "0.50", "--t", ""], "the gap unit runs with no tools; prompt is inlined")
         self.assertIn("--np", meta["cmd"], "audit runners keep no transcript")
         u1 = json.load(open(os.path.join(r, "audit", "U1.meta.json")))
         self.assertIn(os.path.join(r, "snap"), u1["cmd"])
-        idx = os.path.join(r, "draft", "config", MEM, "MEMORY.md")
-        code, out = run("steps.py", "draft", "--run", r)
-        self.assertIn("index --run", out, "an index over 80% points at the rewrite command")
-        self.assertFalse(os.path.exists(os.path.join(r, "draft", "config", MEM, "pr-7-state.md")))
-        code, out = run("steps.py", "index", "--run", r)
+        write(os.path.join(r, "items.json"), json.dumps([
+            {"title": "끝난 PR 메모리 지움", "why": "PR #7 머지됨", "effect": "목차 한 줄이 빈다", "tag": "AI 판단",
+             "changes": [{"file": "config/" + MEM + "/pr-7-state.md", "delete": True}]}], ensure_ascii=False))
+        code, out = run("steps.py", "apply", "--run", r, "--approve", "전부")
+        self.assertEqual(code, 2, "no proposal shown yet: nothing to approve")
+        code, out = run("steps.py", "propose", "--run", r)
         self.assertEqual(code, 0, out)
-        self.assertIn("— 다시: 묻지 말고 진행", open(idx).read(), "the checked answer is in the draft index")
-        code, out = run("steps.py", "draft", "--run", r)
-        self.assertIn("— 다시: 묻지 말고 진행", open(idx).read(), "the rewrite survives the next rebuild")
-        self.assertFalse(os.path.exists(os.path.join(r, "draft", "config", MEM, "pr-7-state.md")), "and the delete too")
+        self.assertIn("new errors 0", out)
+        self.assertIn("### 1. 끝난 PR 메모리 지움 [AI 판단]", open(os.path.join(r, "proposal.md")).read())
+        self.assertTrue(os.path.exists(os.path.join(cfg, MEM, "pr-7-state.md")), "building the proposal writes nothing live")
+        code, out = run("steps.py", "apply", "--run", r, "--approve", "전부")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(os.path.join(cfg, MEM, "pr-7-state.md")))
+        self.assertNotIn("pr-7-state", open(os.path.join(cfg, MEM, "MEMORY.md")).read())
+        self.assertIn("edited  config/" + MEM + "/MEMORY.md", out)
+        self.assertIn("backup.py restore --run", out)
         code, out = run("steps.py", "cost", "--run", r)
         self.assertIn("| U2 | 0.01 | 1 | 100 | 0 |", out)
         code, out = run("steps.py", "mirror-plan", "--run", r)
@@ -96,21 +105,6 @@ class Steps(unittest.TestCase):
         self.assertFalse(os.path.exists(r))
         self.assertFalse(os.path.exists(tr), "runner transcripts go with the run")
         self.assertTrue(os.path.exists(other), "nothing else is touched")
-
-
-    def test_index_size_waits_on_the_merge_question(self):
-        """Decision 3: an index that cannot fit without cutting meaning goes to the gate-2 merge question; only that error waits."""
-        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        import steps
-        r = tmpdir()
-        M = "config/projects/-w/memory/MEMORY.md"
-        errs = [f"{M}:115: index over the limit (200 lines / 25000 bytes) — 18 lines from here are never read",
-                f"{M}: index uses 120/200 lines, 24000/25000 bytes — keep it under 80%", "config/CLAUDE.md:3: broken link [[x]]"]
-        self.assertEqual(steps.lint_waiting(r, errs), ([], errs), "no merge question pending: nothing is excused")
-        write(os.path.join(r, "index-sheet.json"), json.dumps({"merge_needed": True, "files": {M: {"merge_needed": True}}, "lines": []}))
-        waiting, rest = steps.lint_waiting(r, errs)
-        self.assertEqual(len(waiting), 2)
-        self.assertEqual(rest, ["config/CLAUDE.md:3: broken link [[x]]"], "every other error still blocks")
 
 
 if __name__ == "__main__":

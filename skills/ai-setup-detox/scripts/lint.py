@@ -25,9 +25,7 @@ TERMINAL = tuple(".。!?)」»』…다음함요됨임")
 INDEX_DESC = re.compile(r"^\s*[-*] \[[^\]]+\]\(([^)#\s]+)\)\s*(?:[—-]\s*(.*))?$")
 
 
-def flips(s, classes):
-    import ledger  # one definition of the meaning classes (negation / only / all)
-    return ledger.flips(s, classes)
+flips = common.flips
 
 
 def md_files(root):

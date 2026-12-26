@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   delegation pressure, every broken link, index bytes). A script picks which memory files the model reads and
   records the rest as unread. Runners start in safe mode with a 5-minute prompt cache and only the tools they need;
   re-audit is one runner over what changed; `steps.py` bundles each stretch of scripted work into one command; the
-  mirror does not run until the user sees its estimate. Every finding still gets a fate, any gap makes the run
+  mirror does not run until the user sees its estimate. Any gap makes the run
   `partial` (never applied), backups restore only what they backed up and now keep file permissions.
   Sixth paid run on one pre-cleanup copy, mirror included: $7.06 (about $20 before; runner cache writes all 5-minute),
   14 of 15 known problems found by the automatic grader (the 15th was named in other words), 7 fully and 3 partly
@@ -45,6 +45,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   question item carries its recommendation and the scope mark cannot be edited away; merges for the index are proposed
   as question items (links re-pointed); a «needs body» file gets a second gap pass with its whole body; the gap check
   also looks at fixed procedures and broad trigger phrases in always-read files; runner caps are 1.3 × the estimate.
+  **v1 («light»):** the per-finding ledger, the check hash, the five draft checks and the index rewrite runner are gone
+  (scripts 6,599 → 4,009 lines). The conductor writes `items.json` (title, why, effect, tag, exact-text or line
+  changes); `steps.py propose` builds the draft, drops index lines of deleted files, lint-checks it against the frozen
+  copy and writes one proposal page with ban-line changes (removed, rewritten or added) on top; `steps.py apply --approve 전부|1,3|안 함` refuses
+  items changed since that page, rebuilds the approved items alone, backs up (owner-only), writes, and prints the changed
+  files and the undo command. Mirror and re-audit are optional, asked once with their estimates (API prices).
+  Tenth paid run on the same copy, mirror and re-audit on: real config unchanged, the copy not broken (new lint errors 0,
+  broken links 7 → 0), 14 of 15 found, base usage $3.84 ($5.58 with mirror and re-audit), 11 fully and 3 partly fixed.
 
 ### Changed
 

@@ -459,15 +459,13 @@ def reaudit(a):
             rel = os.path.relpath(os.path.join(d, f), a.after)
             if rel not in man and f.endswith(".md"):
                 new_files.add(rel)
-    import ledger  # a file that only lost sentences cannot say anything new: no re-audit for it (listed instead)
-    only_cut = set()
+    only_cut = set()  # a file that only lost lines cannot say anything new: no re-audit for it (listed instead)
     for rel in list(changed):
         p = os.path.join(a.after, rel)
         if not os.path.exists(p):
             continue
-        sent = lambda root: {common.norm(x) for k, _, _, t in ledger.fragments(open(os.path.join(root, rel), encoding="utf-8", errors="replace").read())
-                             for x in ledger.sentences(k, t)}
-        if sent(a.after) <= sent(os.path.join(a.run, "snap")):
+        lines = lambda root: {common.norm(x) for x in open(os.path.join(root, rel), encoding="utf-8", errors="replace").read().splitlines() if x.strip()}
+        if lines(a.after) <= lines(os.path.join(a.run, "snap")):
             only_cut.add(rel)
     changed -= only_cut
     u1 = next((u["files"] for u in base if u["id"] == "U1"), [])

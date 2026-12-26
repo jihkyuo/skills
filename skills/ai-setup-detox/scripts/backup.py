@@ -3,11 +3,12 @@
 
   snapshot --run RUN                 copy every editable, non-sensitive, user-owned live file in RUN/snap.json -> RUN/backup/
   verify   --run RUN
-  apply    --run RUN --items I.jsonl --approvals A.json [--draft DIR]
-           only when state.may_apply, the checks passed for these exact items (RUN/check.ok) and the approval is for
-           them; every target (and every file to delete) must still equal the frozen copy; each write is "hash check,
-           write temp, rename"; on any error or interruption it puts back what it already wrote. It records what it
-           wrote and the hash it left (manifest «applied»), new files as it makes them.
+  apply    --run RUN
+           only when state.may_apply and RUN/approved.json names items of the proposal the person saw (same items hash
+           as RUN/proposal.json and RUN/items.json). It rebuilds the approved items alone from the frozen copy; every
+           target (and every file to delete) must still equal the frozen copy; each write is "hash check, write temp,
+           rename"; on any error or interruption it puts back what it already wrote. It records what it wrote and the
+           hash it left (manifest «applied»), new files as it makes them.
   restore  --run RUN [--apply]       preview unless --apply. Puts back ONLY files the apply wrote, and only while they
                                      still hold what the apply left; anything changed since is reported, not
                                      overwritten. Deletes ONLY files this skill created whose hash is unchanged.
@@ -29,10 +30,16 @@ def j(p):
 
 def snapshot(a):
     snap = j(os.path.join(a.run, "snap.json"))
-    out = os.path.join(a.run, "backup")
-    if os.path.exists(out):
+    final = os.path.join(a.run, "backup")
+    if os.path.exists(os.path.join(final, "manifest.json")):
         print("backup exists; not overwritten", file=sys.stderr)
         return 1
+    if os.path.exists(final):  # a backup that never finished (no manifest): it never backed anything up
+        shutil.rmtree(final)
+    out = final + ".partial"  # built aside and renamed at the end, so a failure leaves no half backup behind
+    if os.path.exists(out):
+        shutil.rmtree(out)
+    os.makedirs(out, mode=0o700)
     man = {}
     for rel, m in snap.items():
         if not m.get("editable") or m.get("owner") != "user":
@@ -42,10 +49,14 @@ def snapshot(a):
         with os.fdopen(fd, "rb") as fh:
             data = fh.read()
         dst = os.path.join(out, "files", rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        open(dst, "wb").write(data)
+        os.makedirs(os.path.dirname(dst), mode=0o700, exist_ok=True)
+        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # backups hold the person's settings: owner only
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
         man[rel] = {"live": live, "sha256": common.sha256_bytes(data)}
     json.dump({"files": man, "created_paths": {}}, open(os.path.join(out, "manifest.json"), "w"), ensure_ascii=False, indent=1)
+    os.rename(out, final)
+    out = final
     print(f"backup {len(man)} files -> {out}")
     print(f"restore (preview first, then add --apply): python3 {os.path.abspath(__file__)} restore --run {os.path.abspath(a.run)}")
     return 0
@@ -92,25 +103,27 @@ def apply(a):
     if not st.get("may_apply"):
         print(f"refused: scope={st.get('scope')} — a partial check never applies. Gaps: {len(st.get('gaps', []))}")
         return 4
-    if not os.path.exists(a.approvals):
-        print("refused: no approval recorded (ledger.py approve) — nothing applied")
+    ap_p, pr_p = os.path.join(a.run, "approved.json"), os.path.join(a.run, "proposal.json")
+    if not os.path.exists(ap_p) or not os.path.exists(pr_p):
+        print("refused: no approval recorded for a shown proposal (steps.py propose, then steps.py apply --approve) — nothing applied")
         return 4
-    ap = j(a.approvals)
-    items_sha = common.sha256_file(a.items)
-    if ap["items_sha256"] != items_sha:
-        print("refused: items changed after approval")
+    ap, items_sha = j(ap_p), common.sha256_file(os.path.join(a.run, "items.json"))
+    if not (ap["items_sha256"] == j(pr_p)["items_sha256"] == items_sha):
+        print("refused: the items changed after the proposal was shown or approved — build and show it again, then ask")
         return 4
-    ok_p = os.path.join(a.run, "check.ok")
-    if not os.path.exists(ok_p) or j(ok_p).get("items_sha256") != items_sha:
-        print("refused: the checks have not passed for these exact items (RUN/check.ok) — run the checks, show the proposal, ask")
+    import propose
+    res = propose.build(a.run, set(ap["indexes"]))
+    if res["errors"]:
+        print("refused: the approved items do not build on their own:\n  " + "\n  ".join(res["errors"][:10]))
         return 4
-    draft = os.path.abspath(a.draft or os.path.join(a.run, "draft"))
-    import subprocess
-    cov = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ledger.py"), "coverage",
-                          "--run", a.run, "--items", a.items, "--before", os.path.join(a.run, "snap"),
-                          "--after", draft, "--approvals", a.approvals], capture_output=True, text=True)
-    if cov.returncode != 0:
-        print("refused: the draft holds changes not covered by approved items\n" + cov.stdout[-1500:])
+    tree = propose.materialize(a.run, res, os.path.join(a.run, "draft-approved"))  # what is written, also for the re-audit
+    try:
+        new_errors, _ = propose.lint_new(a.run, tree, os.path.join(a.run, "lint-after.json"))
+    except RuntimeError as e:
+        print(f"refused: {e}")
+        return 4
+    if new_errors:
+        print("refused: the approved items would add machine-check errors — nothing applied:\n  " + "\n  ".join(x[:200] for x in new_errors[:10]))
         return 4
     snap = j(os.path.join(a.run, "snap.json"))
     bman_p = os.path.join(a.run, "backup", "manifest.json")
@@ -118,22 +131,17 @@ def apply(a):
         print("refused: no backup yet")
         return 4
     bman = j(bman_p)
-    items = [json.loads(l) for l in open(a.items, encoding="utf-8") if l.strip()]
-    dests = {i.get("dest") for i in items if ap["status"].get(i.get("id")) == "approve" and i.get("dest")}
-    targets, ignored = [], []
-    for d, _, fs in os.walk(draft):
-        for f in fs:
-            rel = os.path.relpath(os.path.join(d, f), draft)
-            if rel not in snap and rel not in dests:
-                ignored.append(rel)  # not a target (e.g. a tool's cache file): never written, only reported
-                continue
-            new = open(os.path.join(draft, rel), "rb").read()
-            if rel in snap:
-                if common.sha256_bytes(new) != snap[rel]["sha256"]:
-                    targets.append((rel, snap[rel]["live"], new, snap[rel]["sha256"]))
-            else:
-                targets.append((rel, None, new, None))
-    deleted = [rel for rel in snap if snap[rel].get("editable") and not os.path.exists(os.path.join(draft, rel))]
+    targets = []
+    for rel, t in res["texts"].items():
+        if t is None:
+            continue
+        new = t.encode("utf-8")
+        if rel in snap:
+            if common.sha256_bytes(new) != snap[rel]["sha256"]:
+                targets.append((rel, snap[rel]["live"], new, snap[rel]["sha256"]))
+        else:
+            targets.append((rel, None, new, None))
+    deleted = sorted(rel for rel, t in res["texts"].items() if t is None and rel in snap)
     for rel, live, _, want in targets:
         if live and (not os.path.exists(live) or common.sha256_file(live) != want):
             print(f"refused: {rel} changed since the frozen copy — re-check that unit; nothing written")
@@ -201,8 +209,6 @@ def apply(a):
             raise
         return 4
     save()
-    if ignored:
-        print(f"ignored {len(ignored)} files in the draft that are not targets: " + ", ".join(sorted(ignored)[:5]) + (" …" if len(ignored) > 5 else ""))
     print(f"applied: {len(written)} files ({len(deleted)} deleted)")
     return 0
 
@@ -242,8 +248,7 @@ def main():
     s = p.add_subparsers(dest="cmd", required=True)
     for name in ("snapshot", "verify"):
         x = s.add_parser(name); x.add_argument("--run", required=True)
-    ap = s.add_parser("apply"); ap.add_argument("--run", required=True); ap.add_argument("--items", required=True); ap.add_argument("--approvals", required=True)
-    ap.add_argument("--draft", help="the tree to write (default RUN/draft; steps.py apply passes the approved-only rebuild)")
+    ap = s.add_parser("apply"); ap.add_argument("--run", required=True)
     r = s.add_parser("restore"); r.add_argument("--run", required=True); r.add_argument("--apply", action="store_true")
     a = p.parse_args()
     return {"snapshot": snapshot, "verify": verify, "apply": apply, "restore": restore}[a.cmd](a)

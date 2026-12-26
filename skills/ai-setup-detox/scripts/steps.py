@@ -6,11 +6,9 @@
                                                                     limits, machine checks, triage, units, cost estimate
   audit   --run RUN --budget USD [--model M] [--max S]              launch the units, wait, findings -> RUN/findings.md
   wait    --run RUN [--max S]                                       keep waiting after exit 3 (then the same tail)
-  check   --run RUN [--items I] [--not-proposed F]                  fill, draft lint, item check, coverage, account, render
-  draft   --run RUN                                                 skeleton (once) + your edits + rebuilt draft + index repair + check
-  index   --run RUN [--model M]                                     index lines over 80%: one rewrite runner + checked apply (+1 retry)
-  apply   --run RUN [--model M] [--reaudit-usd N] [--max S]         backup, apply, lint after, then reaudit
-  reaudit --run RUN [--model M] [--reaudit-usd N] [--max S]         one official runner over what changed (budget permitting)
+  propose --run RUN                                                 items.json -> draft, machine check, RUN/proposal.md
+  apply   --run RUN --approve 전부|1,3|안함                          backup, write the approved items only, changed files + restore
+  reaudit --run RUN [--model M] [--reaudit-usd N] [--max S]         (optional) one official runner over what changed
   mirror-plan --run RUN [--max-lines N]                             mirror reading list and its cost estimate (no spend)
   mirror  --run RUN [--model M] [--max S]                           run both mirror prompts byte-for-byte, save, confirm
   cost    --run RUN                                                 cost per runner: cache writes (5m / 1h), reads, output
@@ -136,9 +134,6 @@ def start(a):
     py("inventory.py", *args, tail=25)
     if os.path.exists(os.path.join(run, "mirror", "messages.jsonl")) and "prices_per_mtok" in loc:
         mirror_plan(argparse.Namespace(run=run, max_lines=300), quiet=True)
-        est = cfg(run).get("mirror_estimate")
-        print(f"ask once: 거울(어워즈·뒷담화 글)도 볼까요? 대화 {stats.get('human')}건, 예상 ${est} — "
-              "yes: steps.py mirror (nothing runs before that)")
     print(f"RUN={run}")
     print(f"own messages {stats.get('human')} ({(stats.get('first') or '')[:10]} ~ {(stats.get('last') or '')[:10]}); "
           f"unread transcript lines {stats.get('unread_lines')}")
@@ -200,7 +195,6 @@ def prepare(a):
     lint_args = ["check", "--root", os.path.join(run, "snap"), "--limits", os.path.join(run, "limits.json"),
                  "--contexts", os.path.join(run, "contexts.json"), "--json", os.path.join(run, "lint-before.json"), "--max-warnings", "0"]
     py("lint.py", *lint_args, quiet=True)
-    py("ledger.py", "units", "--root", os.path.join(run, "snap"), "--out", os.path.join(run, "units-src.jsonl"), quiet=True)
     code, out = py("inventory.py", "units", "--run", run, tail=4)
     if code:
         return 2
@@ -212,14 +206,6 @@ def prepare(a):
             os.path.getsize(os.path.join(run, "audit", u["id"] + ".prompt"))
         est = estimate(loc, "official" if official else "rubric", nbytes)
         plan.append({"unit": u["id"], "kind": "official" if official else "rubric", "files": len(u["files"]), "estimate": est, "cap": cap_of(est)})
-    lim_v = json.load(open(os.path.join(run, "limits.json")))["values"]
-    for rel in __import__("ledger").index_files(os.path.join(run, "snap")):
-        b = os.path.getsize(os.path.join(run, "snap", rel))
-        if b > 0.8 * int(lim_v["memory_index_max_bytes"]):  # likely needs the rewrite runner after the deletions
-            n = sum(1 for ln in open(os.path.join(run, "snap", rel), encoding="utf-8") if ln.lstrip().startswith(("- [", "* [")))
-            e, pr = loc["estimate"], loc["prices_per_mtok"]
-            est = round(((b / e["bytes_per_token"] + e["runner_base_tokens"]) * pr["write_5m"] + n * e.get("rewrite_out_per_line", 70) * pr["output"]) / 1e6, 2)
-            plan.append({"unit": "index", "kind": "rewrite", "files": 1, "estimate": est, "cap": max(0.5, round(est * 1.6, 1))})
     json.dump(plan, open(os.path.join(run, "plan.json"), "w"), indent=1)
     st = common.load_state(run)
     print(f"limits {'verified against the official doc' if verified else 'NOT verified (fallback = gap)'}; "
@@ -228,14 +214,15 @@ def prepare(a):
     print("| unit | kind | files | estimate | cap |\n|---|---|---|---|---|")
     for p in plan:
         print(f"| {p['unit']} | {p['kind']} | {p['files']} | ${p['estimate']} | ${p['cap']} |")
-    est_audit = sum(p["estimate"] for p in plan if p["kind"] != "rewrite")
+    est_audit = sum(p["estimate"] for p in plan)
     est_re = plan[0]["estimate"] if plan else 0
-    rw = [p for p in plan if p["kind"] == "rewrite"]
-    print(f"first audit ~${est_audit:.2f} (caps ${sum(p['cap'] for p in plan if p['kind'] != 'rewrite'):.1f}) · re-audit ~${est_re:.2f} "
-          f"(cap ${cap_of(est_re):.1f})" + (f" · index rewrite ~${rw[0]['estimate']} (cap ${rw[0]['cap']})" if rw else ""))
+    est_m = c.get("mirror_estimate")
+    print(f"ask once (usage at API prices — on a subscription it only uses the plan's limit): base audit ~${est_audit:.2f} "
+          f"(caps ${sum(p['cap'] for p in plan):.1f}). Optional — turn on? re-audit after the fix ~${est_re:.2f} (cap ${cap_of(est_re):.1f})"
+          + (f" · mirror (awards + gallery post) ~${est_m}" if est_m is not None else ""))
     print(f"scope now {st['scope']} (units not run yet count as gaps); gaps besides units: "
           + str(sum(1 for g in st["gaps"] if g.get("source") != "runner")))
-    print("next: gate 1 budget -> steps.py audit --budget <USD>")
+    print("next: steps.py audit --budget <base caps + the optional ones turned on>; mirror only after a yes")
     return 0
 
 
@@ -266,43 +253,37 @@ def launch_units(run, units, snapdir, model):
 
 
 def findings_md(run, scope):
-    rows = [json.loads(l) for l in open(os.path.join(run, "audit", "findings.jsonl"), encoding="utf-8")] \
-        if os.path.exists(os.path.join(run, "audit", "findings.jsonl")) else []
+    """What the runners said, as text, plus the machine check errors: the material for items.json."""
     us = {u["id"]: u for u in json.load(open(os.path.join(run, "units.json")))}
-    re_ids = {k for k, u in us.items() if u.get("reaudit_of")}
-    keep = lambda unit: (unit in re_ids) == (scope == "reaudit")
-    out = ["# 찾은 것 (항목을 만들 재료)", "", "## 공식 점검 — 지적 id | 위치 | 권고 | 지적", ""]
-    for f in rows:
-        if f.get("section_kind") == "finding" and keep(f["unit"]):
-            loc = f"{f.get('file')}:{(f.get('span') or [''])[0]}" if f.get("atomic") else "(위치 여럿)"
-            out.append(f"- {f['finding']} | {loc} | {f.get('recommendation')} | {re.sub(chr(10), ' ', f['claim'])[:240]}")
-    import ledger
+    out = ["# 찾은 것 (항목을 만들 재료)"]
     for done in sorted(glob.glob(os.path.join(run, "audit", "*.done"))):
         d = json.load(open(done))
-        name = os.path.basename(done)[:-5]
-        if d.get("producer") == "rubric-model" and keep(d.get("unit")) and common.runner_ok(done)[0]:
-            out += ["", f"## 빈 곳 점검 {name} — 파일 | 판정 | 행", ""]
-            out += [f"- {r['file']} | {r['verdict']} | {r['row'][:240]}" for r in ledger.rubric_rows(done[:-5] + ".out")]
+        if (bool(us.get(d.get("unit"), {}).get("reaudit_of")) != (scope == "reaudit")) or not common.runner_ok(done)[0]:
+            continue
+        kind = "공식 점검" if d.get("producer") == "official-tool" else "빈 곳 점검"
+        out += ["", f"## {os.path.basename(done)[:-5]} — {kind}", "", common.out_text(done[:-5] + ".out").strip()]
+    al_p = os.path.join(run, "aliases.json")
+    if os.path.exists(al_p):
+        out += ["", "별칭: " + ", ".join(f"`{k}` = `{v}`" for k, v in json.load(open(al_p)).items())]
     if scope != "reaudit":
         lint = json.load(open(os.path.join(run, "lint-before.json")))
         out += ["", "## 기계 검사 오류", ""] + [f"- {e[:240]}" for e in lint["errors"]]
-    open(os.path.join(run, "findings.md"), "w", encoding="utf-8").write("\n".join(out) + "\n")
-    return os.path.join(run, "findings.md")
+    name = "findings-reaudit.md" if scope == "reaudit" else "findings.md"
+    open(os.path.join(run, name), "w", encoding="utf-8").write("\n".join(out) + "\n")
+    return os.path.join(run, name)
 
 
 def tail(run, phase):
-    py("ledger.py", "findings", "--run", run)
     p = findings_md(run, phase)
     st = common.refresh_unit_gaps(run)
     for r in usage_rows(sorted(glob.glob(os.path.join(run, "audit", "*.out")))):
         print(f"  {r['name']}: ${r['usd']} · {r['turns']} turns · write 5m {r['write_5m']} / 1h {r['write_1h']} · read {r['read']} · out {r['output']}")
     if phase == "reaudit":
-        py("ledger.py", "account", "--run", run, "--items", os.path.join(run, "items.jsonl"), "--not-proposed",
-           os.path.join(run, "not-proposed.jsonl"), "--scope", "reaudit", "--out", os.path.join(run, "accounting-reaudit.md"))
-        print(f"re-audit gaps {len(st.get('reaudit_gaps') or [])} -> new findings on changed lines go back to step 3")
+        print(f"re-audit gaps {len(st.get('reaudit_gaps') or [])} — report new findings on the changed lines")
     else:
         unread = st.get("unread") or {}
         print(f"scope={st['scope']}; memory not inlined {len(unread.get('none', []))}, partly {len(unread.get('partly', []))} (RUN/triage.json)")
+        print(f"next: write {os.path.join(run, 'items.json')} (references/items-format.md), then steps.py propose")
     print(f"read: {p}")
     return 0
 
@@ -331,17 +312,19 @@ def body_pass(run, model):
     us = json.load(open(os.path.join(run, "units.json")))
     if any(u["id"] == "U2b" for u in us):
         return False
-    import draft as _draft
-    al_p = os.path.join(run, "aliases.json")
-    aliases = json.load(open(al_p)) if os.path.exists(al_p) else {}
     snap = json.load(open(os.path.join(run, "snap.json")))
+    by_name = {}
+    for rel, m in snap.items():
+        if m.get("kind") == "memory-topic":
+            by_name.setdefault(os.path.basename(rel), []).append(rel)
     need = []
     for d in sorted(glob.glob(os.path.join(run, "audit", "*.done"))):
         if json.load(open(d)).get("producer") != "rubric-model" or not common.runner_ok(d)[0]:
             continue
-        for r in _draft.gap_rows(d[:-5] + ".out", aliases):
-            if r["verdict"] == "그대로" and re.search(r"본문\s*(이\s*)?(필요|확인)", r.get("raw", "")) and r["file"] in snap:
-                need.append(r["file"])
+        for ln in common.out_text(d[:-5] + ".out").splitlines():
+            if re.search(r"본문\s*(이\s*)?(필요|확인)", ln):
+                for name in set(re.findall(r"[\w.-]+\.md", ln)):
+                    need += by_name.get(name, [])[:1] if len(by_name.get(name, [])) == 1 else []
     need = sorted(set(need))
     if not need:
         return False
@@ -360,7 +343,7 @@ def body_pass(run, model):
         size += len(b.encode())
         picked.append(f)
     prompt = "\n\n".join([rubric, BODY_PASS,
-                           "첫 점검이 앞부분만 보고 «본문 필요»라고 한 파일들이다. 이번에는 본문 전체가 붙어 있다. 파일마다 행 하나로 판정한다.",
+                           "첫 점검이 앞부분만 보고 «본문 필요»라고 한 파일들이다. 이번에는 본문 전체가 붙어 있다. 문제 있는 파일만 행으로 쓴다.",
                            "\n\n".join(blocks)]) + "\n"
     open(os.path.join(run, "audit", "U2b.prompt"), "w", encoding="utf-8").write(prompt)
     us.append({"id": "U2b", "files": picked, "producer_hint": "rubric-model"})
@@ -393,201 +376,73 @@ def wait(a):
     return tail(run, cfg(run).get("phase", "audit"))
 
 
-# ---------------------------------------------------------------------------- check / apply
-def lint_waiting(run, errors):
-    """(waiting, rest): index-size errors of an index whose rewrite sheet asked for a merge wait on that gate-2 question;
-    every other error still blocks the proposal."""
-    p = os.path.join(run, "index-sheet.json")
-    files = {k for k, v in (json.load(open(p, encoding="utf-8")).get("files", {}) if os.path.exists(p) else {}).items() if v.get("merge_needed")}
-    size = re.compile(r"index over the limit|keep it under 80%")
-    waiting = [e for e in errors if size.search(e) and e.split(":", 1)[0] in files]
-    return waiting, [e for e in errors if e not in waiting]
-
-
-def check(a):
-    run = a.run
-    items = a.items or os.path.join(run, "items.jsonl")
-    notp = a.not_proposed or os.path.join(run, "not-proposed.jsonl")
-    draft, snap = os.path.join(run, "draft"), os.path.join(run, "snap")
-    results = []
-    results.append(py("ledger.py", "fill", "--run", run, "--items", items, "--after", draft, tail=8)[0])
-    code, _ = py("lint.py", "check", "--root", draft, "--baseline", snap, "--limits", os.path.join(run, "limits.json"),
-                 "--contexts", os.path.join(run, "contexts.json"), "--json", os.path.join(run, "lint-draft.json"), "--max-warnings", "0", quiet=True)
-    ld = json.load(open(os.path.join(run, "lint-draft.json")))
-    waiting, rest = lint_waiting(run, ld["errors"])
-    print(f"[lint.py check] errors {len(rest)} · conflict candidates {len(ld['candidates'])} (all in lint-draft.json)"
-          + "".join(f"\n  {e[:200]}" for e in rest[:6])
-          + (f"\n  waiting on the merge question (gate 2): {len(waiting)} index-size error(s) — the proposal asks it" if waiting else ""))
-    results.append(1 if rest else 0)
-    if not waiting and os.path.exists(os.path.join(run, "questions.md")):
-        os.remove(os.path.join(run, "questions.md"))
-    if waiting:
-        open(os.path.join(run, "questions.md"), "w", encoding="utf-8").write(
-            "- 메모리 목차가 줄마다 90바이트 아래로 깎아야만 한도에 든다. 뜻을 잃지 않게 비슷한 주제 파일을 하나로 합칠까요? "
-            "(합칠 후보는 진행자가 제안한다. 합치지 않으면 목차 뒤쪽 줄이 세션 시작에 읽히지 않는다.)\n")
-    results.append(py("ledger.py", "check", "--run", run, "--items", items, tail=15)[0])
-    results.append(py("ledger.py", "coverage", "--run", run, "--items", items, "--before", snap, "--after", draft, tail=15)[0])
-    results.append(py("ledger.py", "account", "--run", run, "--items", items, "--not-proposed", notp, tail=15)[0])
-    code, out = py("ledger.py", "render", "--run", run, "--items", os.path.join(run, "items-checked.jsonl"), quiet=True)
-    open(os.path.join(run, "render.md"), "w", encoding="utf-8").write(out + "\n")
-    py("ledger.py", "proposal", "--run", run, "--items", os.path.join(run, "items-checked.jsonl"), "--out", os.path.join(run, "proposal.md"))
-    bad = sum(1 for r in results if r)
-    ok_p = os.path.join(run, "check.ok")
-    if bad:
-        if os.path.exists(ok_p):
-            os.remove(ok_p)
-    else:  # what gate 2 may show: these exact items passed every check
-        json.dump({"items_sha256": common.sha256_file(items)}, open(ok_p, "w"))
-        print(f"answer tag for these items: #{common.sha256_file(items)[:6]} (needed in the answer when the harness cannot read the conversation)")
-    print(f"draft checks: {len(results) - bad}/{len(results)} pass" + ("" if not bad else " — fix and run check again")
-          + f"; files: {os.path.join(run, 'proposal.md')} (four cells), {os.path.join(run, 'accounting.md')}, {os.path.join(run, 'render.md')}")
-    return 1 if bad else 0
-
-
-def draft(a):
-    """Skeleton (first time) → your edits merged → draft rebuilt → index repair item → every check. Prints only what needs you."""
-    run = a.run
-    items = os.path.join(run, "items.jsonl")
-    if not os.path.exists(items):
-        if py("draft.py", "skeleton", "--run", run)[0]:
-            return 2
-    lim = os.path.join(run, "limits.json")
-    idx = os.path.join(run, "items-index.jsonl")
-    for attempt in (1, 2):
-        if py("draft.py", "apply", "--run", run)[0]:
-            return 2
-        py("ledger.py", "index-fix", "--run", run, "--before", os.path.join(run, "snap"), "--after", os.path.join(run, "draft"), "--out", idx, quiet=True)
-        rows = [json.loads(l) for l in open(items, encoding="utf-8") if l.strip()]
-        rows = [r for r in rows if r.get("kind") != "index-repair"] + [json.loads(l) for l in open(idx, encoding="utf-8") if l.strip()] \
-            if os.path.exists(idx) else rows
-        with open(items, "w", encoding="utf-8") as fh:
-            for r in rows:
-                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-        if attempt == 2:
-            break
-        # an index that only fits by cutting every line under 90 bytes: propose merges as question items, once, then rebuild
-        py("draft.py", "index-sheet", "--run", run, "--limits", lim, quiet=True)
-        sheet_p = os.path.join(run, "index-sheet.json")
-        if not (os.path.exists(sheet_p) and json.load(open(sheet_p)).get("merge_needed")):
-            break
-        code_, out_ = py("draft.py", "merge-plan", "--run", run, "--limits", lim, tail=3)
-        if not os.path.exists(os.path.join(run, "items-edits.jsonl")):
-            break
-    if os.path.exists(os.path.join(run, "index-sheet.json")):  # the merges may have made room: judge the index afresh
-        py("draft.py", "index-sheet", "--run", run, "--limits", lim, quiet=True)
-    plan = py("ledger.py", "index-plan", "--root", os.path.join(run, "draft"), "--limits", lim, "--run", run, quiet=True)[1]
-    code = check(a)
-    need = [r for r in rows if r.get("needs") or r.get("question")]
-    print(f"needs you ({len(need)}): write lines to {os.path.join(run, 'items-edits.jsonl')} like "
-          '{"id": "S012", "new": "…"} · {"id": "S013", "drop": true} · {"id": "S014", "action": "그대로"}, then run draft again')
-    for r in need:
-        place = r.get("file", "") + (f":{r['lines'][0]}" if r.get("lines") else "")
-        print(f"  {r['id']} {r.get('action')} {place} — {r.get('needs') and 'needs ' + r['needs'] or 'question'}: "
-              f"{(r.get('question') or r.get('effect') or '')[:160]}")
-    if "target" in plan and "already inside" not in plan:  # still over 80%: one rewrite runner, not many turns of yours
-        print("index: " + plan.splitlines()[0] + f" — run: python3 {os.path.abspath(__file__)} index --run {run}, then draft again")
-    return code
-
-
-INDEX_PROMPT = """메모리 목차 줄의 설명을 다시 쓴다. 파일은 읽지도 고치지도 않는다. 아래 JSON만 본다.
-규칙: {rules}
-줄마다 `now`(지금 설명)를 `max_bytes` 안의 한 문장으로 다시 쓴다. `topic_description`은 그 주제 파일의 설명(참고용)이다.
-{retry}출력은 JSON 객체 하나뿐이다: {{"<target>": "<새 설명>", ...}} — 설명 앞에 «—»나 링크를 붙이지 않는다.
-
-{sheet}
-"""
-
-
-def index(a):
-    """Rewrite the index lines that must shrink in one runner call (and one retry for refused lines), then check them."""
-    run = a.run
-    loc = loc_of(run)
-    if "runner" not in loc:
-        print("STOP: this harness file has no runner block — rewrite the lines in RUN/index-sheet.json yourself, then draft.py index-apply")
-        return 2
-    import runner
-    d = os.path.join(run, "index")
-    os.makedirs(d, exist_ok=True)
-    for attempt in (1, 2):
-        if attempt == 1:
-            py("draft.py", "index-sheet", "--run", run, tail=4)
-        sheet = json.load(open(os.path.join(run, "index-sheet.json"), encoding="utf-8"))
-        if sheet.get("merge_needed") and not sheet["lines"]:
-            print("index: the description cap would be under 90 bytes — no rewrite. Put «merge similar topic files» to the user "
-                  "at gate 2 (with the candidates), apply that, then run draft and index again")
-            return 0
-        lines = sheet["lines"]
-        retry = ""
-        if attempt == 2:
-            refused = json.load(open(os.path.join(run, "index-refused.json"), encoding="utf-8"))
-            if not refused:
-                break
-            keep = {r["target"] for r in refused}
-            lines = [x for x in lines if x["target"] in keep]
-            why = {r["target"]: r["why"] for r in refused}
-            for x in lines:
-                x["refused_because"] = why[x["target"]]
-            retry = "지난 답이 거절된 줄만 다시 준다(`refused_because`가 이유). 이유를 고쳐 다시 쓴다.\n"
-        if not lines:
-            print("index: nothing to rewrite")
-            return 0
-        prompt = INDEX_PROMPT.format(rules=sheet["rules"], retry=retry, sheet=json.dumps(lines, ensure_ascii=False, indent=0))
-        pp = os.path.join(d, f"rewrite{attempt}.prompt")
-        open(pp, "w", encoding="utf-8").write(prompt)
-        e, pr = loc["estimate"], loc["prices_per_mtok"]
-        est = round(((len(prompt.encode()) / e["bytes_per_token"] + e["runner_base_tokens"]) * pr["write_5m"]
-                     + len(lines) * e.get("rewrite_out_per_line", 70) * pr["output"]) / 1e6, 2)
-        cap = max(0.5, round(est * 1.6, 1))
-        st = common.load_state(run)
-        room = (st.get("budget_usd") or 0) - runner.spent(run)
-        print(f"index rewrite {attempt}: {len(lines)} lines, estimate ${est}, cap ${cap}, budget left ${room:.2f}")
-        if cap > room:
-            print(f"STOP: the budget left does not cover it. Ask for ${cap - room:.2f} more (runner.py budget), then run index again")
-            return 2
-        name = f"rewrite{attempt}"
-        if not os.path.exists(os.path.join(d, name + ".meta.json")):
-            py("runner.py", "launch", "--run", run, "--dir", d, "--name", name, "--producer", "rewrite", "--stdin", pp, "--budget", cap,
-               "--", *runner_cmd(loc, cap, "", [], a.model))
-        if py("runner.py", "wait", "--dir", d, "--names", name, "--max", a.max)[0] == 3:
-            print(f"still running — run again: python3 {os.path.abspath(__file__)} index --run {run}")
-            return 3
-        import ledger
-        ans = os.path.join(d, name + ".answer.json")
-        open(ans, "w", encoding="utf-8").write(ledger.out_text(os.path.join(d, name + ".out")))
-        code, _ = py("draft.py", "index-apply", "--run", run, "--answers", ans, tail=8)
-        if code == 0:
-            break
-    left = json.load(open(os.path.join(run, "index-refused.json"), encoding="utf-8"))
-    print(f"index: {len(left)} lines still refused" + (" — write their new text to an answers file ({\"<target>\": \"…\"}) and run draft.py index-apply --answers it "
-                                                   "(hand edits in RUN/draft are dropped by the next rebuild), then draft" if left else " — now run draft"))
-    return 0
+# ---------------------------------------------------------------------------- propose / apply
+def propose(a):
+    return py("propose.py", "build", "--run", a.run, tail=40)[0]
 
 
 def written_tree(run):
-    """What apply writes: the approved items only, rebuilt from the frozen copy (RUN/draft-approved)."""
+    """What apply wrote: the approved items only, rebuilt from the frozen copy (RUN/draft-approved)."""
     return os.path.join(run, "draft-approved")
 
 
+def approved_numbers(answer, n):
+    t = answer.strip()
+    if re.fullmatch(r"(전부|모두|all)(\s*승인)?", t, re.I):
+        return list(range(1, n + 1))
+    if re.fullmatch(r"(안\s*함|안\s*해|none|없음)", t, re.I):
+        return []
+    nums = set()
+    for x, y in re.findall(r"(\d+)(?:\s*-\s*(\d+))?", t):
+        nums.update(range(int(x), int(y or x) + 1))
+    if not nums or re.sub(r"[\d\s,\-번]", "", t) or max(nums) > n or min(nums) < 1:
+        raise ValueError(f"«{answer}» is not 전부 / numbers 1-{n} / 안 함")
+    return sorted(nums)
+
+
 def apply(a):
+    import propose as P
     run = a.run
-    if not os.path.exists(os.path.join(run, "backup")):
+    pr_p = os.path.join(run, "proposal.json")
+    if not os.path.exists(pr_p) or json.load(open(pr_p))["items_sha256"] != common.sha256_file(os.path.join(run, "items.json")):
+        print("STOP: the items changed since the proposal was built — run propose, show it, ask again")
+        return 2
+    pr = json.load(open(pr_p))
+    try:
+        nums = approved_numbers(a.approve, len(pr["order"]))
+    except ValueError as e:
+        print(f"STOP: {e} — ask again")
+        return 2
+    idx = [pr["order"][k - 1] for k in nums]
+    json.dump({"answer": a.approve, "items_sha256": pr["items_sha256"], "numbers": nums, "indexes": idx},
+              open(os.path.join(run, "approved.json"), "w"), ensure_ascii=False, indent=1)
+    if not idx:
+        print("nothing approved — nothing applied")
+        return 0
+    man_p = os.path.join(run, "backup", "manifest.json")
+    live_after = lambda m: (common.sha256_file(m["live"]) if os.path.exists(m["live"]) else None) == m["after"]
+    if os.path.exists(man_p) and any(live_after(m) for m in (json.load(open(man_p)).get("applied") or {}).values()):
+        print("STOP: this run was applied already — nothing written. To apply other items, undo first (backup.py restore)")
+        return 2
+    if not os.path.exists(man_p):
         if py("backup.py", "snapshot", "--run", run)[0] or py("backup.py", "verify", "--run", run)[0]:
             print("STOP: backup failed")
             return 2
-    tree = written_tree(run)
-    if py("draft.py", "apply", "--run", run, "--approvals", os.path.join(run, "approvals.json"), "--out", tree)[0]:
-        print("STOP: could not build the approved-only tree")
-        return 2
-    code, out = py("backup.py", "apply", "--run", run, "--items", os.path.join(run, "items.jsonl"),
-                   "--approvals", os.path.join(run, "approvals.json"), "--draft", tree, tail=20)
+    code, out = py("backup.py", "apply", "--run", run, tail=20)
     if code:
-        print("STOP: apply refused (see above)")
+        print("STOP: apply refused (see above) — show it and ask again")
         return code
-    lim = os.path.join(run, "limits.json")
-    py("lint.py", "check", "--root", tree, "--baseline", os.path.join(run, "snap"), "--limits", lim,
-       "--json", os.path.join(run, "lint-after.json"), "--max-warnings", "0", tail=6)
+    res = P.build(run, set(idx))
+    broken = json.load(open(os.path.join(run, "lint-after.json")))["stats"]["broken_links"]
+    snap = json.load(open(os.path.join(run, "snap.json")))
+    print(f"changed files ({len(res['texts'])}):")
+    for rel, t in sorted(res["texts"].items()):
+        print(f"  {'deleted' if t is None else 'new' if rel not in snap else 'edited'}  {rel}")
     py("lint.py", "compare", os.path.join(run, "lint-before.json"), os.path.join(run, "lint-after.json"), tail=14)
-    return reaudit(a)
+    print(f"broken links left {broken}")
+    print(f"undo (preview, then add --apply): python3 {os.path.join(HERE, 'backup.py')} restore --run {run}")
+    print("next (only if turned on at the start): steps.py reaudit")
+    return 0
 
 
 def reaudit(a):
@@ -726,7 +581,7 @@ def clean(a):
     tdir = loc.get("runner", {}).get("transcript_dir")
     if tdir:  # the runners' own transcripts: every folder named after a working folder inside this run (mirror, work/…)
         enc = re.sub(r"[/.]", "-", run)
-        own = [enc] + [enc + "-" + re.sub(r"[/.]", "-", sub) for sub in ("mirror", "index")] + \
+        own = [enc] + [enc + "-" + re.sub(r"[/.]", "-", sub) for sub in ("mirror",)] + \
               [enc + "-work-" + re.sub(r"[/.]", "-", n) for n in (os.listdir(os.path.join(run, "work")) if os.path.isdir(os.path.join(run, "work")) else [])]
         # exactly this run's working folders — not another folder whose name merely starts the same way
         gone += sorted(p for e in own for p in glob.glob(os.path.expanduser(tdir.format(encoded=glob.escape(e)))))
@@ -755,11 +610,8 @@ def main():
     x = s.add_parser("audit"); x.add_argument("--run", required=True); x.add_argument("--budget", type=float, required=True)
     x.add_argument("--model"); x.add_argument("--max", type=int, default=540)
     x = s.add_parser("wait"); x.add_argument("--run", required=True); x.add_argument("--max", type=int, default=540)
-    x = s.add_parser("check"); x.add_argument("--run", required=True); x.add_argument("--items"); x.add_argument("--not-proposed")
-    x = s.add_parser("draft"); x.add_argument("--run", required=True); x.add_argument("--items"); x.add_argument("--not-proposed")
-    x = s.add_parser("index"); x.add_argument("--run", required=True); x.add_argument("--model"); x.add_argument("--max", type=int, default=540)
-    x = s.add_parser("apply"); x.add_argument("--run", required=True); x.add_argument("--model"); x.add_argument("--reaudit-usd", type=float)
-    x.add_argument("--max", type=int, default=540)
+    x = s.add_parser("propose"); x.add_argument("--run", required=True)
+    x = s.add_parser("apply"); x.add_argument("--run", required=True); x.add_argument("--approve", required=True)
     x = s.add_parser("reaudit"); x.add_argument("--run", required=True); x.add_argument("--model"); x.add_argument("--reaudit-usd", type=float)
     x.add_argument("--max", type=int, default=540)
     x = s.add_parser("mirror-plan"); x.add_argument("--run", required=True); x.add_argument("--max-lines", type=int, default=300)
@@ -770,7 +622,7 @@ def main():
     a = p.parse_args()
     if a.cmd != "start":
         a.run = os.path.abspath(os.path.expanduser(a.run))
-    return {"start": start, "prepare": prepare, "confirm-links": confirm_links, "audit": audit, "wait": wait, "check": check, "draft": draft, "index": index, "apply": apply, "reaudit": reaudit,
+    return {"start": start, "prepare": prepare, "confirm-links": confirm_links, "audit": audit, "wait": wait, "propose": propose, "apply": apply, "reaudit": reaudit,
             "mirror-plan": mirror_plan, "mirror": mirror, "cost": cost, "clean": clean}[a.cmd](a)
 
 
