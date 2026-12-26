@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`ai-setup-cleanup`** (first published as `mirror-checkup`) — AI setup cleanup: audit instructions, memory and
+- **`ai-setup-detox`** (first published as `mirror-checkup`) — AI setup cleanup: audit instructions, memory and
   skills, change only what the user approves after a backup, and, as a bonus, two mirror prompts (awards, agent
   gallery) run byte-for-byte. The official audit tool covers the files every session reads; the skill's own check
   covers only what it does not see (memory bodies, verification-size conflicts, rules inherited by subagents,

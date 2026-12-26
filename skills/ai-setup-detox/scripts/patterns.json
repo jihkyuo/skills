@@ -123,5 +123,9 @@
     "finished_body": "PR ?#\\d+|현황|진행 상태|현재 상태|완료(됨|했)|머지(됨|했|완료)|\\bmerged\\b|종료됨|끝났|✅|\\bDONE\\b",
     "rule_topic": "code-review|codex|서브에이전트|subagent|풀패널|Workflow|implementer|architect|planner|PROACTIVELY|묻지|묻는|물어|확인받|되묻",
     "general_rule": "모든 (레포|프로젝트|작업)|어느 레포|레포 불문|전역|항상|매번|앞으로|\\balways\\b|\\bevery\\b"
-  }
+  },
+  "scope_marks": [
+    "(메인 세션에만)",
+    "(main session only)"
+  ]
 }

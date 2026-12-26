@@ -22,6 +22,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common  # noqa: E402
 
 TERMINAL = tuple(".。!?)」»』…다음함요됨임")
+INDEX_DESC = re.compile(r"^\s*[-*] \[[^\]]+\]\(([^)#\s]+)\)\s*(?:[—-]\s*(.*))?$")
+
+
+def flips(s, classes):
+    import ledger  # one definition of the meaning classes (negation / only / all)
+    return ledger.flips(s, classes)
 
 
 def md_files(root):
@@ -63,6 +69,22 @@ def check(a):
     if a.baseline:
         base = {os.path.relpath(f, a.baseline) for f in md_files(a.baseline)}
         deleted = {os.path.basename(r)[:-3] for r in base - set(texts)}
+    if a.baseline:  # a rewritten index line must keep its meaning: not a cut, and no lost ban / limit / «all»
+        for r, text in texts.items():
+            bp = os.path.join(a.baseline, r)
+            if os.path.basename(r) != "MEMORY.md" or not os.path.exists(bp):
+                continue
+            old = {m.group(1): m.group(2).strip() for m in (INDEX_DESC.match(l) for l in open(bp, encoding="utf-8")) if m and m.group(2)}
+            for i, ln in enumerate(text.splitlines(), 1):
+                m = INDEX_DESC.match(ln)
+                if not m or not m.group(2) or m.group(1) not in old or common.norm(old[m.group(1)]) == common.norm(m.group(2)):
+                    continue
+                was, now = common.norm(old[m.group(1)]), common.norm(m.group(2))
+                if len(now) < len(was) and was.startswith(now.rstrip(" .…")):
+                    errors.append(f"{r}:{i}: index description cut short («{now[-30:]}» is the start of the old one) — rewrite the whole meaning")
+                lost = flips(was, pat["flip_classes"]) - flips(now, pat["flip_classes"])
+                if lost:
+                    errors.append(f"{r}:{i}: index description lost {sorted(lost)} («{was[:60]}» → «{now[:60]}») — keep the ban, limit or scope")
     for r, text in texts.items():
         lines = text.splitlines()
         stats["total_bytes"] += len(text.encode("utf-8"))

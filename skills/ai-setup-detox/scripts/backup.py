@@ -64,7 +64,7 @@ def atomic_write(path, data):
         um = os.umask(0)
         os.umask(um)
         mode = 0o666 & ~um
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".ai-setup-cleanup-")
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".ai-setup-detox-")
     with os.fdopen(fd, "wb") as fh:
         fh.write(data)
     os.chmod(tmp, mode)

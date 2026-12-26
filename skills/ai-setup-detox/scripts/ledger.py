@@ -349,6 +349,19 @@ def check_item(it, units, finds, msgs, docs, snapman):
                 tags.append(f"[사용자 발언 {m['ts'][:10]}]")
         elif t == "ai-judgment":
             tags.append("[AI 판단]")
+    # the official audit said remove / rewrite at this very place, and the item does something weaker: say why
+    rank = {"지움": 3, "고침": 2, "합침": 2, "옮김": 2, "그대로": 0}
+    if us and None not in us:
+        for f in finds.values():
+            if not f.get("atomic") or not f.get("span") or f.get("recommendation") not in ("지움", "고침") or f.get("unit", "").startswith("R"):
+                continue
+            a1, b1 = f["span"]
+            if any(u["file"] == f["file"] and u["lines"][0] <= (b1 or a1) and u["lines"][1] >= a1 for u in us) \
+                    and rank.get(act, 1) < rank[f["recommendation"]] and not it.get("deviation"):
+                why.append(f"official audit {f['finding']} recommends {f['recommendation']} here, the item does «{act}» — "
+                           f"follow it, or write the reason in «deviation» (shown to the user)")
+    if it.get("deviation"):
+        tags.append("[공식 점검과 다르게: 이유 있음]")
     if it.get("dropped_flips"):
         tags.append("[따로 승인: 부정·범위어 바뀜]")
     if act == "더함" and not any(t.startswith("[사용자 발언") for t in tags):
@@ -430,7 +443,7 @@ def fill(a):
             if it.get("lines"):
                 a1, b1 = it["lines"][0], it["lines"][-1]
                 us = [u for u in us if u["lines"][0] <= b1 and u["lines"][1] >= a1]
-            elif it.get("action") not in ("지움", "옮김"):
+            elif it.get("action") not in ("지움", "옮김", "합침"):
                 us = []  # a partial rewrite must say which lines
             it["units"] = [u["uid"] for u in us]
             if not us:
@@ -444,7 +457,8 @@ def fill(a):
             frags = fragments(open(p, encoding="utf-8", errors="replace").read()) if os.path.exists(p) else []
             dsent = [common.norm(x) for kind, _, _, txt in frags for x in sentences(kind, txt) if x.strip()]
             before_txt = common.norm(" ".join(u["text"] for u in src.get(dest_file, [])))
-            fresh = [x for x in dsent if x not in before_txt] or dsent
+            own = [common.norm(x) for kind, _, _, txt in fragments(it["new"]) for x in sentences(kind, txt)] if it.get("new") else []
+            fresh = [x for x in dsent if x in own] or [x for x in dsent if x not in before_txt] or dsent
             fate, lost_all, flips_all = [], set(), set()
             for u in us:
                 for snt in u["sentences"]:
@@ -452,10 +466,14 @@ def fill(a):
                     same = next((x for x in dsent if t and t in x), None)
                     if same:
                         fate.append({"sid": snt["sid"], "dest_quote": t})
+                        flips_all |= flips(t, pat["flip_classes"]) ^ flips(same, pat["flip_classes"])  # e.g. a scope mark added
                         continue
                     terms = content_terms(t)
                     best = max(fresh, key=lambda x: len(terms & content_terms(x)), default=None)
-                    if best is None or not terms or len(terms & content_terms(best)) < 0.5 * len(terms):
+                    one_to_one = len(own) == 1 and sum(len(u2["sentences"]) for u2 in us) == 1 and own[0] in dsent
+                    if one_to_one:  # one sentence rewritten as one sentence: that is where it went (lost words are listed)
+                        best = own[0]
+                    elif best is None or not terms or len(terms & content_terms(best)) < 0.5 * len(terms):
                         fate.append({"sid": snt["sid"], "dropped": True})
                         continue
                     fate.append({"sid": snt["sid"], "dest_quote": best})
@@ -555,6 +573,14 @@ def approve(a):
         print(f"ambiguous reply: no decision for {missing} (additions and negation/scope changes are never covered by «전부 승인»)")
         return 5
     src = reply_in_transcripts(reply, a.harness) if a.harness else None
+    prev_p = os.path.join(a.run, "approvals.json")
+    prev = json.load(open(prev_p)) if os.path.exists(prev_p) else None
+    if prev and prev.get("items_sha256") != common.sha256_file(a.items):
+        same = (src and prev.get("reply_message") == src["id"]) or prev.get("reply_sha256") == common.sha256_bytes(reply.encode())
+        if same:  # an answer approves the items it saw; changed items need a new answer
+            print("refused: the items changed after this answer approved them — show what changed and ask again "
+                  "(the same answer cannot approve different items)")
+            return 5
     st = common.load_state(a.run)
     out = {"items_sha256": common.sha256_file(a.items), "status": status, "reply_sha256": common.sha256_bytes(reply.encode()),
            "reply_message": src["id"] if src else None, "reply_checked": bool(src), "scope_at_approval": st.get("scope")}
@@ -673,6 +699,8 @@ def coverage(a):
             for q in sorted(quotes.get(f, []) + [common.norm(x["text"]) for x in before.values() if x["file"] == f], key=len, reverse=True):
                 if q and q in rest:
                     rest = rest.replace(q, " ")
+            for mark in pat.get("scope_marks", []):  # fixed marks the rubric prescribes; fill makes them a separate approval
+                rest = rest.replace(common.norm(mark), " ")
             rest = re.sub(r"^#+|^[-*+]|\d+\.|[\s\W_]", " ", rest)
             for c in allowed:
                 rest = re.sub(r"(?<![\w가-힣])" + re.escape(c) + r"(?![\w가-힣])", " ", rest)
@@ -724,7 +752,9 @@ def proposal(a):
                 f"4. 처리: {it.get('action')}" + (f" → «{cut(it.get('new'))}»" if it.get("new") else "")
                 + (f" (옮길 곳 {it['dest']})" if it.get("action") in ("옮김", "합침") and it.get("dest") else "")
                 + (f" · **따로 승인: 부정·범위어 {it['dropped_flips']}**" if it.get("dropped_flips") else ""),
-                ("   보류 이유: " + "; ".join(it["held"])) if it.get("held") else "", ""]
+                ("   보류 이유: " + "; ".join(it["held"])) if it.get("held") else "",
+                ("   질문: " + it["question"]) if it.get("question") else "",
+                ("   공식 점검과 다르게 한 이유: " + it["deviation"]) if it.get("deviation") else "", ""]
     open(a.out, "w", encoding="utf-8").write("\n".join(l for l in out if l is not None) + "\n")
     print(f"proposal: {len(ok)} items, {len(held)} held -> {a.out}")
     return 0

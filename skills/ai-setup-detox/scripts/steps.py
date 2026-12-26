@@ -7,6 +7,7 @@
   audit   --run RUN --budget USD [--model M] [--max S]              launch the units, wait, findings -> RUN/findings.md
   wait    --run RUN [--max S]                                       keep waiting after exit 3 (then the same tail)
   check   --run RUN [--items I] [--not-proposed F]                  fill, draft lint, item check, coverage, account, render
+  draft   --run RUN                                                 skeleton (once) + your edits + rebuilt draft + index repair + check
   apply   --run RUN [--model M] [--reaudit-usd N] [--max S]         backup, apply, lint after, then reaudit
   reaudit --run RUN [--model M] [--reaudit-usd N] [--max S]         one official runner over what changed (budget permitting)
   mirror-plan --run RUN [--max-lines N]                             mirror reading list and its cost estimate (no spend)
@@ -83,7 +84,7 @@ def estimate(loc, kind, nbytes):
 
 
 def cap_of(est):
-    return max(1.0, round(est * 2, 1))
+    return max(1.0, round(est * 1.6, 1))
 
 
 def usage_rows(paths):
@@ -131,6 +132,11 @@ def start(a):
     args = ["roots", "--harness", a.harness, "--run", run, "--messages", os.path.join(run, "mirror", "messages.jsonl")]
     args += ["--copy-mode"] if a.copy else sum((["--parent", p] for p in a.parent or []), [])
     py("inventory.py", *args, tail=25)
+    if os.path.exists(os.path.join(run, "mirror", "messages.jsonl")) and "prices_per_mtok" in loc:
+        mirror_plan(argparse.Namespace(run=run, max_lines=300), quiet=True)
+        est = cfg(run).get("mirror_estimate")
+        print(f"ask once: 거울(어워즈·뒷담화 글)도 볼까요? 대화 {stats.get('human')}건, 예상 ${est} — "
+              "yes: steps.py mirror (nothing runs before that)")
     print(f"RUN={run}")
     print(f"own messages {stats.get('human')} ({(stats.get('first') or '')[:10]} ~ {(stats.get('last') or '')[:10]}); "
           f"unread transcript lines {stats.get('unread_lines')}")
@@ -303,9 +309,12 @@ def check(a):
     draft, snap = os.path.join(run, "draft"), os.path.join(run, "snap")
     results = []
     results.append(py("ledger.py", "fill", "--run", run, "--items", items, "--after", draft, tail=8)[0])
-    results.append(py("lint.py", "check", "--root", draft, "--baseline", snap, "--limits", os.path.join(run, "limits.json"),
-                      "--contexts", os.path.join(run, "contexts.json"), "--json", os.path.join(run, "lint-draft.json"),
-                      "--max-warnings", "0", tail=10)[0])
+    code, _ = py("lint.py", "check", "--root", draft, "--baseline", snap, "--limits", os.path.join(run, "limits.json"),
+                 "--contexts", os.path.join(run, "contexts.json"), "--json", os.path.join(run, "lint-draft.json"), "--max-warnings", "0", quiet=True)
+    ld = json.load(open(os.path.join(run, "lint-draft.json")))
+    print(f"[lint.py check] errors {len(ld['errors'])} · conflict candidates {len(ld['candidates'])} (all in lint-draft.json)"
+          + "".join(f"\n  {e[:200]}" for e in ld["errors"][:6]))
+    results.append(code)
     results.append(py("ledger.py", "check", "--run", run, "--items", items, tail=15)[0])
     results.append(py("ledger.py", "coverage", "--run", run, "--items", items, "--before", snap, "--after", draft, tail=15)[0])
     results.append(py("ledger.py", "account", "--run", run, "--items", items, "--not-proposed", notp, tail=15)[0])
@@ -313,9 +322,47 @@ def check(a):
     open(os.path.join(run, "render.md"), "w", encoding="utf-8").write(out + "\n")
     py("ledger.py", "proposal", "--run", run, "--items", os.path.join(run, "items-checked.jsonl"), "--out", os.path.join(run, "proposal.md"))
     bad = sum(1 for r in results if r)
+    ok_p = os.path.join(run, "check.ok")
+    if bad:
+        if os.path.exists(ok_p):
+            os.remove(ok_p)
+    else:  # what gate 2 may show: these exact items passed every check
+        json.dump({"items_sha256": common.sha256_file(items)}, open(ok_p, "w"))
     print(f"draft checks: {len(results) - bad}/{len(results)} pass" + ("" if not bad else " — fix and run check again")
           + f"; files: {os.path.join(run, 'proposal.md')} (four cells), {os.path.join(run, 'accounting.md')}, {os.path.join(run, 'render.md')}")
     return 1 if bad else 0
+
+
+def draft(a):
+    """Skeleton (first time) → your edits merged → draft rebuilt → index repair item → every check. Prints only what needs you."""
+    run = a.run
+    items = os.path.join(run, "items.jsonl")
+    if not os.path.exists(items):
+        if py("draft.py", "skeleton", "--run", run)[0]:
+            return 2
+    if py("draft.py", "apply", "--run", run)[0]:
+        return 2
+    idx = os.path.join(run, "items-index.jsonl")
+    py("ledger.py", "index-fix", "--run", run, "--before", os.path.join(run, "snap"), "--after", os.path.join(run, "draft"), "--out", idx, quiet=True)
+    rows = [json.loads(l) for l in open(items, encoding="utf-8") if l.strip()]
+    rows = [r for r in rows if r.get("kind") != "index-repair"] + [json.loads(l) for l in open(idx, encoding="utf-8") if l.strip()] \
+        if os.path.exists(idx) else rows
+    with open(items, "w", encoding="utf-8") as fh:
+        for r in rows:
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+    lim = os.path.join(run, "limits.json")
+    plan = py("ledger.py", "index-plan", "--root", os.path.join(run, "draft"), "--limits", lim, "--run", run, quiet=True)[1]
+    code = check(a)
+    need = [r for r in rows if r.get("needs") or r.get("question")]
+    print(f"needs you ({len(need)}): write lines to {os.path.join(run, 'items-edits.jsonl')} like "
+          '{"id": "S012", "new": "…"} · {"id": "S013", "drop": true} · {"id": "S014", "action": "그대로"}, then run draft again')
+    for r in need:
+        place = r.get("file", "") + (f":{r['lines'][0]}" if r.get("lines") else "")
+        print(f"  {r['id']} {r.get('action')} {place} — {r.get('needs') and 'needs ' + r['needs'] or 'question'}: "
+              f"{(r.get('question') or r.get('effect') or '')[:160]}")
+    if "target" in plan:  # the index is still over 80%: rewrite the lines index-plan names (whole meaning, no cuts)
+        print("index: " + " / ".join(plan.splitlines()[:2]))
+    return code
 
 
 def apply(a):
@@ -377,7 +424,7 @@ def reaudit(a):
 
 
 # ---------------------------------------------------------------------------- mirror
-def mirror_plan(a):
+def mirror_plan(a, quiet=False):
     run, c = a.run, cfg(a.run)
     loc = common.harness(c["harness"])
     root = c.get("copy") or os.path.expanduser(os.environ.get(loc["config_root_env"]) or loc["config_root_default"])
@@ -401,6 +448,8 @@ def mirror_plan(a):
     usd = round(usd, 2)
     c["mirror_estimate"] = usd
     save_cfg(run, c)
+    if quiet:
+        return 0
     print(f"mirror: own messages {info['human']} ({info['first']} ~ {info['last']}), reading list {info['picked']} lines "
           f"({os.path.getsize(ctx) // 1000}KB) — estimate ${usd} for both. Ask before running: steps.py mirror")
     return 0
@@ -495,6 +544,7 @@ def main():
     x.add_argument("--model"); x.add_argument("--max", type=int, default=540)
     x = s.add_parser("wait"); x.add_argument("--run", required=True); x.add_argument("--max", type=int, default=540)
     x = s.add_parser("check"); x.add_argument("--run", required=True); x.add_argument("--items"); x.add_argument("--not-proposed")
+    x = s.add_parser("draft"); x.add_argument("--run", required=True); x.add_argument("--items"); x.add_argument("--not-proposed")
     x = s.add_parser("apply"); x.add_argument("--run", required=True); x.add_argument("--model"); x.add_argument("--reaudit-usd", type=float)
     x.add_argument("--max", type=int, default=540)
     x = s.add_parser("reaudit"); x.add_argument("--run", required=True); x.add_argument("--model"); x.add_argument("--reaudit-usd", type=float)
@@ -507,7 +557,7 @@ def main():
     a = p.parse_args()
     if a.cmd != "start":
         a.run = os.path.abspath(os.path.expanduser(a.run))
-    return {"start": start, "prepare": prepare, "audit": audit, "wait": wait, "check": check, "apply": apply, "reaudit": reaudit,
+    return {"start": start, "prepare": prepare, "audit": audit, "wait": wait, "check": check, "draft": draft, "apply": apply, "reaudit": reaudit,
             "mirror-plan": mirror_plan, "mirror": mirror, "cost": cost, "clean": clean}[a.cmd](a)
 
 

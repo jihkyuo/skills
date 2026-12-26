@@ -1,0 +1,36 @@
+# 항목 형식 (진행자용 — 스크립트 소스를 읽지 않아도 되게)
+
+`steps.py draft`가 처음 돌 때 지적에서 항목 뼈대(`RUN/items.jsonl`, 목록은 `RUN/skeleton.md`)를 만들고, 항목대로 `RUN/draft/`를 다시 짓고, 검사를 돌린다. 너는 **고칠 것만** `RUN/items-edits.jsonl`에 한 줄씩 쓰고 `steps.py draft`를 다시 부른다. `items.jsonl`을 통째로 다시 쓰지 않는다.
+
+## 고침 줄 (`items-edits.jsonl`)
+
+```json
+{"id": "S012", "new": "고친 글 전체(그 조각 자리에 들어갈 글)"}
+{"id": "S013", "drop": true}
+{"id": "S014", "action": "그대로"}
+{"id": "S015", "action": "지움"}
+{"id": "S016", "deviation": "공식 점검과 다르게 하는 이유 — 사용자에게 보인다"}
+{"id": "P01", "action": "고침", "file": "config/CLAUDE.md", "lines": [77, 77], "effect": "실제로 생기는 일", "evidence": [{"type": "ai-judgment", "note": "왜"}], "new": "…"}
+```
+
+- 마지막 꼴은 뼈대에 없는 새 항목이다. `id`는 `P`로 시작한다.
+- `needs: new`인 항목은 `new`를 주면 풀린다. `needs: dest`는 옮길 곳이 사본 밖이면 `RUN/not-proposed.jsonl`에 `{"finding": "...", "why": "outside", "where": "…"}`로 적고 항목은 `drop`.
+- `question`이 붙은 항목은 관문 ②에서 권장안과 함께 묻는다.
+
+## 칸
+
+| 칸 | 뜻 |
+|---|---|
+| `action` | 지움 · 고침 · 옮김 · 합침 · 그대로 · 더함 |
+| `file` + `lines` | 자리. `lines` 없이 `file`만이면 파일 전체(지움·옮김·합침) |
+| `new` | 고친 글 / 옮겨 갈 글. 그 조각 전체를 대신한다 |
+| `dest` | 옮김·합침·더함의 목적지(사본 안 상대 경로) |
+| `effect` | 2칸 «실제로 생기는 일» |
+| `evidence` | `official-audit`(지적 id) · `official-doc`(문서 id + 인용) · `user-said`(메시지 id + 인용) · `ai-judgment`(note) |
+| `deviation` | 같은 자리의 공식 점검 권고보다 약하게 할 때 이유(없으면 `check`가 보류한다) |
+
+`units`·`now`·`fate`·`dropped_terms`·`dropped_flips`는 `check`가 채운다(`ledger.py fill`). 부정·«만»·«모든»이 생기거나 빠지면 `dropped_flips`가 붙어 따로 승인이 된다. 범위 표시 `(메인 세션에만)`도 그렇다.
+
+## 메모리 목차
+
+목차(`MEMORY.md`)는 `RUN/draft/`의 파일을 직접 고친다(다시 지어도 남는다). 지운 파일의 줄은 스크립트가 뺀다. 한도의 80%를 넘으면 `draft`가 다시 쓸 줄을 알려 준다. 설명은 뜻 전체를 한 문장으로 — 앞부분만 남기거나 «하지 마라»를 빼면 `lint`가 거부한다.

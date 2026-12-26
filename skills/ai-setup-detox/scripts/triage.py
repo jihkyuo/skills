@@ -72,9 +72,34 @@ def lint_facts(run):
             per.setdefault(m.group(1), []).append(e)
     facts = [e for e in lint.get("errors", []) if "broken link" in e or "index" in e or "import" in e]
     facts += [w for w in lint.get("warnings", []) if "pressure word" in w and "/memory/" not in w]
-    facts += [f"candidate [{c['context']}] {c['label']}: {' / '.join(x[:150] for x in c['a'][:2])} ↔ {' / '.join(x[:150] for x in c['b'][:2])}"
-              for c in lint.get("candidates", [])]
+    seen = set()  # the same pair shows up once per entry point; every line of each side is listed (A-side lines get rows)
+    for c in lint.get("candidates", []):
+        key = (c["label"], tuple(c["a"][:8]), tuple(c["b"][:8]))
+        if key in seen:
+            continue
+        seen.add(key)
+        facts.append(f"candidate {c['label']} — 이쪽: " + " / ".join(x[:140] for x in c["a"][:8]) + " ↔ 저쪽: " + " / ".join(x[:140] for x in c["b"][:8]))
     return per, facts
+
+
+CLAIM = re.compile(r"`?/([\w:-]+)`?[^\n]{0,80}?(사용자만 실행|AI는 호출하지|호출하지 못|직접 (부를|호출할) 수 없|cannot (run|call|invoke))")
+
+
+def tool_facts(run, files):
+    """Lines that say a command cannot be called by the model, checked against the fetched commands doc."""
+    p = os.path.join(run, "docs", "commands.txt")
+    if not os.path.exists(p):
+        return []
+    doc = open(p, encoding="utf-8", errors="replace").read().splitlines()
+    out = []
+    for rel in files:
+        for i, ln in enumerate(open(os.path.join(run, "snap", rel), encoding="utf-8", errors="replace"), 1):
+            for m in CLAIM.finditer(ln):
+                row = next((r for r in doc if r.startswith(f"| `/{m.group(1)}")), None)
+                if row and "[Skill]" in row:
+                    out.append(f"{rel}:{i} 는 `/{m.group(1)}`을 모델이 못 부른다고 한다. 공식 문서(commands)의 그 행: "
+                               f"«{row[:220]}» — **[Skill]**은 번들 스킬이고 모델이 스킬 도구로 부를 수 있다. 종류 «틀린 사실»로 판정하라.")
+    return out
 
 
 def pick(run, man, per):
@@ -116,6 +141,7 @@ def units(a):
     man = json.load(open(os.path.join(a.run, "snap.json"), encoding="utf-8"))
     always = [r for r, m in man.items() if m["kind"] in ALWAYS]
     per, facts = lint_facts(a.run)
+    facts = tool_facts(a.run, [r for r in always if man[r]["kind"] != "memory-index"]) + facts
     tri = pick(a.run, man, per)
     rubric = open(a.rubric or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "references", "audit-rubric.md"),
                   encoding="utf-8").read()
@@ -144,6 +170,7 @@ def units(a):
     alias = {d: f"M{i}/" for i, d in enumerate(dirs, 1)}
     short = lambda t: [t := t.replace(d, k) for d, k in alias.items()][-1] if alias else t
     legend = "\n".join(f"- `{k}` = `{d}`" for d, k in alias.items())
+    json.dump({k: d for d, k in alias.items()}, open(os.path.join(a.run, "aliases.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     audit = os.path.join(a.run, "audit")
     os.makedirs(audit, exist_ok=True)
     out = [{"id": "U1", "files": always, "producer_hint": "official-tool"}]

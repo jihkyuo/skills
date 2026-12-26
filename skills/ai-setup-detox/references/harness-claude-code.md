@@ -105,6 +105,15 @@ SKILL.md의 «무엇»을 Claude Code에서 «어떻게» 하는지. `SK` = 이 
         "docs.claude.com",
         "docs.anthropic.com"
       ]
+    },
+    {
+      "id": "commands",
+      "url": "https://code.claude.com/docs/en/commands.md",
+      "allowed_domains": [
+        "code.claude.com",
+        "docs.claude.com",
+        "docs.anthropic.com"
+      ]
     }
   ],
   "default_limits": {
@@ -114,7 +123,7 @@ SKILL.md의 «무엇»을 Claude Code에서 «어떻게» 하는지. `SK` = 이 
   "ask_tool_names": [
     "AskUserQuestion"
   ],
-  "run_root": "~/.ai-setup-cleanup/runs",
+  "run_root": "~/.ai-setup-detox/runs",
   "runner": {
     "cmd": [
       "env",
@@ -167,7 +176,7 @@ SKILL.md의 «무엇»을 Claude Code에서 «어떻게» 하는지. `SK` = 이 
     "official_base_tokens": 60000,
     "official_turns": 6,
     "official_out": 16000,
-    "rubric_out": 10000,
+    "rubric_out": 30000,
     "mirror_out": {
       "awards": 4000,
       "gallery": 14000
@@ -199,33 +208,31 @@ SKILL.md의 «무엇»을 Claude Code에서 «어떻게» 하는지. `SK` = 이 
 
 ```sh
 SK=<스킬 폴더>; H=$SK/references/harness-claude-code.md; S="python3 $SK/scripts/steps.py"
-$S start --harness $H [--copy <사본 폴더>] [--parent <상위 폴더> ...]   # 관문 ①-가: RUN=… 과 레포 후보를 보인다
+$S start --harness $H [--copy <사본 폴더>] [--parent <상위 폴더> ...]   # 관문 ①-가: RUN=…·레포 후보·거울 질문 한 줄(추정 포함)
 $S prepare --run $RUN [--exclude <뺄 후보> ...]                       # 관문 ①-나 재료: 실행 단위·추정·상한
 $S audit --run $RUN --budget <USD>                                    # 실행자 띄우고 기다림 → RUN/findings.md
 $S wait --run $RUN                                                    # audit·reaudit·mirror가 exit 3이면
-$S check --run $RUN                                                   # 3단계 초안 검사 묶음 (다 통과할 때까지)
+$S draft --run $RUN                                                   # 3단계: 뼈대·네 고침·초안 다시 짓기·목차 수리·검사 (통과할 때까지)
 python3 $SK/scripts/ledger.py approve --run $RUN --items $RUN/items.jsonl --reply-file $RUN/reply-2.txt --harness $H
 $S apply --run $RUN                                                   # 백업·적용·기계 검사·재점검(바뀐 것만, 실행자 1개)
-$S mirror-plan --run $RUN  →  (확인받고)  $S mirror --run $RUN         # 거울은 기본으로 돌리지 않는다
+$S mirror --run $RUN                                                  # 거울: 관문 ①-가에서 «예»일 때만
 $S cost --run $RUN                                                    # 실행자별 캐시 쓰기 5분/1시간·읽기·출력
 $S clean --run $RUN [--keep-backup] [--yes]                           # 실행 폴더 지우기 (--yes 없이는 목록만)
 ```
 
 `audit`·`wait`·`reaudit`·`apply`·`mirror`는 실행자를 최대 9분(`--max 540`) 기다린다 — 셸 명령 제한 시간을 10분(600000ms)으로 주고 부른다. 제한 시간에 끊겨도 실행자는 따로 돌고 있으니 `wait`를 다시 부른다.
 
-3단계에서 쓰는 낱개 명령(초안 자리·목차 수리):
+3단계에서 쓰는 낱개 명령(필요할 때만 — `draft`가 대부분을 한다. 항목 형식은 `references/items-format.md`):
 
 ```sh
-cp -R $RUN/snap $RUN/draft                                                         # 처음 한 번. 고친 판은 여기에만
-python3 $SK/scripts/ledger.py index-plan --root $RUN/snap --limits $RUN/limits.json --run $RUN
-python3 $SK/scripts/ledger.py index-fix --run $RUN --before $RUN/snap --after $RUN/draft --out $RUN/items-index.jsonl
+python3 $SK/scripts/ledger.py index-plan --root $RUN/draft --limits $RUN/limits.json --run $RUN   # 목차에서 다시 쓸 줄
 python3 $SK/scripts/messages.py origin --harness $H --name <파일 이름> --text "<그 줄>"
 python3 $SK/scripts/messages.py count --file $RUN/mirror/messages.jsonl --phrase "<문구>" ...
 ```
 
 ## 비용 (관문 ①-나에서 보이는 추정)
 
-`steps.py prepare`가 단위마다 추정과 상한(추정 × 2, 최소 $1)을 표로 낸다. 값은 위 `prices_per_mtok`·`estimate`에서 온다(Opus 5.5 실측 단가: 5분 캐시 쓰기 $5 · 1시간 $8 · 캐시 읽기 $0.2 · 출력 $20, 백만 토큰당). 실측(2026-12-23, 메모리 약 180개·전역 지시문 1개·에이전트 3개, 거울 포함 전체 1회): 실행자 $3.67(거울 $0.75 · 공식 점검 $0.85 · 빈 곳 점검 $1.03 · 재점검 $1.05) + 진행 세션 $3.39 = **$7.06**. 거울을 빼면 약 $6. 빈 곳 점검은 출력이 추정(1만 토큰)보다 큰 2.75만 토큰이었다.
+`steps.py prepare`가 단위마다 추정과 상한(추정 × 1.6, 최소 $1)을 표로 낸다. 값은 위 `prices_per_mtok`·`estimate`에서 온다(Opus 5.5 실측 단가: 5분 캐시 쓰기 $5 · 1시간 $8 · 캐시 읽기 $0.2 · 출력 $20, 백만 토큰당). 실측(2026-12-23, 메모리 약 180개·전역 지시문 1개·에이전트 3개, 거울 포함 전체 1회): 실행자 $3.67(거울 $0.75 · 공식 점검 $0.85 · 빈 곳 점검 $1.03 · 재점검 $1.05) + 진행 세션 $3.39 = **$7.06**. 거울을 빼면 약 $6. 빈 곳 점검은 출력이 추정(1만 토큰)보다 큰 2.75만 토큰이었다.
 
 | 항목 | 무엇이 값을 정하나 |
 |---|---|

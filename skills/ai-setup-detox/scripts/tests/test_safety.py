@@ -147,6 +147,20 @@ class Ledger(Env):
         code, out = self.check([dict(base, id="P03", action="지움", evidence=[{"type": "official-audit", "finding": "U1#2"}])])
         self.assertIn("recommends", out)
 
+    def test_going_softer_than_the_official_audit_needs_a_reason(self):
+        """Seen: the audit said remove a line, the item rewrote it and kept the phrase that caused the problem."""
+        self.audit("U1", "official-tool", "## 보고 — 발견\n| # | 위치 | 원문 | 권고 |\n|---|---|---|---|\n"
+                   "| 1 | `config/CLAUDE.md:3` | «불확실하면 묻는다» | remove |\n")
+        self.ok("ledger.py", "findings", "--run", self.run_dir)
+        u = self.uid("CLAUDE.md", "불확실하면 묻는다")
+        base = {"id": "P01", "action": "고침", "units": [u["uid"]], "now": "불확실하면 묻는다", "effect": "e", "new": "가끔 묻는다.",
+                "evidence": [{"type": "ai-judgment", "note": "n"}]}
+        code, out = self.check([base])
+        self.assertEqual(code, 1, out)
+        self.assertIn("U1#1 recommends 지움", out)
+        code, out = self.check([dict(base, deviation="사용자가 묻기를 원한 발언이 있다")])
+        self.assertEqual(code, 0, out)
+
     def test_real_report_shape(self):
         self.audit("U1", "official-tool",
                    "## 보고서 — diff를 제안하는 것\n\n| # | 위치 | 증거 | 왜 | 조치 |\n|---|---|---|---|---|\n"
@@ -270,6 +284,35 @@ class Ledger(Env):
         code, out = run("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", reply)
         self.assertEqual(code, 5)
 
+    def test_changed_items_need_a_new_answer(self):
+        """The same answer cannot approve items that changed after it (seen: items edited, then re-approved with the old reply)."""
+        p = self.items([{"id": "P01", "action": "지움"}, {"id": "P02", "action": "고침"}])
+        reply = write(os.path.join(self.d, "reply.txt"), "전부 승인\n")
+        self.ok("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", reply)
+        p = self.items([{"id": "P01", "action": "지움"}, {"id": "P02", "action": "지움"}])
+        code, out = run("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", reply)
+        self.assertEqual(code, 5, out)
+        self.assertIn("ask again", out)
+        write(reply, "전부 승인\n승인: P01 P02\n")
+        code, out = run("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", reply)
+        self.assertEqual(code, 0, "a new answer to the changed items is fine: " + out)
+
+    def test_index_rewrite_keeps_the_meaning(self):
+        """Seen: index descriptions cut at the first clause, so «… 넣지 마라» became an instruction to do it."""
+        lim = limits(self.run_dir)
+        snap = os.path.join(self.run_dir, "snap")
+        after = os.path.join(self.d, "after")
+        os.system(f"rm -rf '{after}'; cp -R '{snap}' '{after}'")
+        idx = os.path.join(after, "config", MEM, "MEMORY.md")
+        write(idx, "- [go](go.md) — 계획된 단계\n")
+        code, out = run("lint.py", "check", "--root", after, "--baseline", snap, "--limits", lim)
+        self.assertIn("cut short", out, "a prefix of the old description is a cut, not a rewrite")
+        self.assertIn("negation", out, "«묻지 말고» is gone")
+        write(idx, "- [go](go.md) — 계획한 다음 단계는 묻지 않고 진행\n")
+        code, out = run("lint.py", "check", "--root", after, "--baseline", snap, "--limits", lim)
+        self.assertNotIn("cut short", out)
+        self.assertNotIn("lost", out)
+
     def coverage(self, after_text, items):
         snap = os.path.join(self.run_dir, "snap")
         after = os.path.join(self.d, "after")
@@ -293,6 +336,22 @@ class Ledger(Env):
         self.assertIn("only", it["P1"].get("dropped_flips", []), "«만» appearing is a scope change shown for separate approval")
         code, out = run("ledger.py", "coverage", "--run", self.run_dir, "--items", p, "--before", snap, "--after", after)
         self.assertEqual(code, 0, out)
+
+    def test_scope_mark_is_allowed_but_approved_separately(self):
+        """Seen: the rubric says mark main-session-only sections, and coverage refused the mark as unsourced new text."""
+        snap, after = os.path.join(self.run_dir, "snap"), os.path.join(self.d, "after")
+        os.system(f"rm -rf '{after}'; cp -R '{snap}' '{after}'")
+        write(os.path.join(after, "config", "CLAUDE.md"), "# rules (메인 세션에만)\n\n- 불확실하면 묻는다.\n- 설명은 쉽게 한다.\n")
+        p = self.items([{"id": "P1", "action": "고침", "file": "config/CLAUDE.md", "lines": [1, 1], "effect": "e",
+                         "evidence": [{"type": "ai-judgment", "note": "n"}]}])
+        self.ok("ledger.py", "fill", "--run", self.run_dir, "--items", p, "--after", after)
+        code, out = run("ledger.py", "coverage", "--run", self.run_dir, "--items", p, "--before", snap, "--after", after)
+        self.assertEqual(code, 0, out)
+        it = json.loads(open(p).readline())
+        self.assertIn("only", it.get("dropped_flips", []), "a scope mark narrows a rule: it is shown and approved by itself")
+        write(os.path.join(after, "config", "CLAUDE.md"), "# rules (가끔만)\n\n- 불확실하면 묻는다.\n- 설명은 쉽게 한다.\n")
+        code, out = run("ledger.py", "coverage", "--run", self.run_dir, "--items", p, "--before", snap, "--after", after)
+        self.assertIn("unsourced", out, "only the fixed marks are allowed, not any new words")
 
     def test_coverage(self):
         ask = self.uid("CLAUDE.md", "불확실하면")

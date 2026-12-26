@@ -11,7 +11,7 @@ scenarios and assertions (`evals/`), the compare-page template
 (`assets/compare-template.html`), and `scripts/validate.py` are original to this
 repository (MIT, see [LICENSE](LICENSE)).
 
-`skills/ai-setup-cleanup/references/prompt-awards.txt` and `prompt-gallery.txt` are two prompts that
+`skills/ai-setup-detox/references/prompt-awards.txt` and `prompt-gallery.txt` are two prompts that
 circulated publicly, shipped byte-for-byte as the skill's "mirror" step. Their author is not recorded;
 the repository owner decided not to look further (2026-12-21).
 

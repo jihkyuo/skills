@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""Item skeleton from the findings, and a draft rebuilt from the items — so the conductor writes judgment, not plumbing.
+
+  skeleton --run RUN [--out RUN/items.jsonl]
+           one item per fixable finding, merged by place:
+             official audit row (remove / rewrite)          -> 지움 / 고침 at its lines, the tool's replacement as «new»
+             gap check row on an always-read file            -> 지움 / 고침 at its line («상속» gets the fixed scope mark;
+                                                                pressure words are taken out; anything else needs «new»)
+             gap check «끝난 작업 상태» 지움 on a memory file  -> 지움 of the whole file
+             gap check «전역 승격» 옮김 on a memory file      -> 합침 into the global instructions (its description line)
+             machine check: broken link outside the index    -> 고침 that drops the sentence holding the link
+           The memory index is left to index-fix. Items that need words from you carry "needs": "new".
+           Writes RUN/skeleton.md (one line per item) next to the items.
+  apply    --run RUN [--items RUN/items.jsonl] [--edits RUN/items-edits.jsonl]
+           merge your edits first (lines {"id": "S012", "new": "…"} · {"id": "S013", "drop": true} · a whole new item),
+           then rebuild RUN/draft from RUN/snap: every item with what it needs is applied; the memory index keeps your
+           rewrite (if any) minus lines whose file is gone. Never writes outside RUN/draft.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import common  # noqa: E402
+import ledger  # noqa: E402
+
+RANK = {"지움": 3, "고침": 2, "합침": 2, "옮김": 2, "그대로": 0, "더함": 1}
+GLOBAL = "config/CLAUDE.md"
+BUILTIN = re.compile(r"시키지 않아도|원래 (한다|세운다|하는)|기본으로 (한다|세운다)|이미 (그렇게|알아서)|already does|does this (anyway|by default)")
+
+
+def jl(p):
+    return [json.loads(l) for l in open(p, encoding="utf-8") if l.strip()] if os.path.exists(p) else []
+
+
+def gap_rows(path, aliases):
+    """Rows of a gap-check table: | 파일 | 줄 | 판정 | 종류 | 이유 |."""
+    rows, idx = [], None
+    for ln in ledger.out_text(path).splitlines():
+        if not ln.startswith("|"):
+            idx = None
+            continue
+        cells = [c.strip(" `") for c in ln.strip().strip("|").split("|")]
+        if idx is None:
+            idx = {k: next((i for i, c in enumerate(cells) if c == k), None) for k in ("파일", "줄", "판정", "종류", "이유")}
+            if idx["파일"] is None or idx["판정"] is None:
+                idx = {}
+            continue
+        if not idx or re.match(r"^[\s:-]+$", cells[0]) or len(cells) <= max(v for v in idx.values() if v is not None):
+            continue
+        f = cells[idx["파일"]]
+        for k, d in aliases.items():
+            if f.startswith(k):
+                f = d + f[len(k):]
+        line = cells[idx["줄"]] if idx.get("줄") is not None else ""
+        m = re.match(r"(\d+)", line)
+        verdict = re.match(r"(지움|고침|옮김|합침|그대로)", cells[idx["판정"]])
+        rows.append({"file": f, "line": int(m.group(1)) if m else None, "verdict": verdict.group(1) if verdict else cells[idx["판정"]],
+                     "kind": cells[idx["종류"]] if idx.get("종류") is not None else "", "reason": cells[idx["이유"]] if idx.get("이유") is not None else ""})
+    return rows
+
+
+def unpress(text, words):
+    """Take pressure words out of one line (the rubric's default for «위임 압박»)."""
+    t = text
+    t = re.sub(r"\s*[—-]\s*적극적", "", t)
+    t = re.sub(r"\s*\((MUST|NEVER|ALWAYS|CRITICAL)\)", "", t)
+    for w in ("PROACTIVELY", "반드시 ", "절대 ", "무조건 ", "**MUST**", "MUST ", "CRITICAL "):
+        t = t.replace(w, "")
+    return re.sub(r"[ \t]{2,}", " ", t).rstrip()
+
+
+def frag_at(units, file, line):
+    return [u for u in units.get(file, []) if u["lines"][0] <= line <= u["lines"][1]]
+
+
+def skeleton(a):
+    run = a.run
+    snap = json.load(open(os.path.join(run, "snap.json")))
+    kinds = {r: m["kind"] for r, m in snap.items()}
+    units = {}
+    for u in jl(os.path.join(run, "units-src.jsonl")):
+        units.setdefault(u["file"], []).append(u)
+    aliases = json.load(open(os.path.join(run, "aliases.json"))) if os.path.exists(os.path.join(run, "aliases.json")) else {}
+    us = json.load(open(os.path.join(run, "units.json")))
+    base_units = {u["id"] for u in us if not u.get("reaudit_of")}
+    pat = common.patterns()
+    cand = []  # (file, a, b, item)
+
+    def add(file, a1, b1, it):
+        if kinds.get(file) == "memory-index" or file not in kinds:
+            return
+        cand.append((file, a1, b1, it))
+
+    for f in jl(os.path.join(run, "audit", "findings.jsonl")):
+        if f.get("unit") not in base_units or not f.get("atomic") or not f.get("span"):
+            continue
+        if f.get("recommendation") == "그대로" and BUILTIN.search(f["claim"]) and kinds.get(f["file"]) != "memory-index":
+            # the audit only flagged it, but its own reason is the rubric's «모델이 원래 하는 일»: propose the default and ask
+            a1, b1 = f["span"][0], f["span"][1] or f["span"][0]
+            add(f["file"], a1, b1, {"action": "지움", "file": f["file"], "lines": [a1, b1], "effect": re.sub(r"\s+", " ", f["claim"])[:300],
+                                    "evidence": [{"type": "ai-judgment", "note": f"공식 점검 {f['finding']}은 알림만 — 이유가 «모델이 원래 하는 일»이라 기준표 기본 처리(지움)", "finding": f["finding"]}],
+                                    "question": "공식 점검은 알림만 했습니다. 모델이 원래 하는 일이라 지우기를 권합니다. 남길 줄이 있으면 말씀해 주세요."})
+            continue
+        if f.get("recommendation") not in ("지움", "고침"):
+            continue
+        a1, b1 = f["span"][0], f["span"][1] or f["span"][0]
+        it = {"action": f["recommendation"], "file": f["file"], "lines": [a1, b1], "effect": re.sub(r"\s+", " ", f["claim"])[:300],
+              "evidence": [{"type": "official-audit", "finding": f["finding"]}]}
+        if f["recommendation"] == "고침":
+            if f.get("replacement"):
+                it["new"] = f["replacement"]
+            else:
+                it["needs"] = "new"
+        add(f["file"], a1, b1, it)
+    for done in sorted(os.listdir(os.path.join(run, "audit"))):
+        if not done.endswith(".done"):
+            continue
+        d = json.load(open(os.path.join(run, "audit", done)))
+        if d.get("producer") != "rubric-model" or d.get("unit") not in base_units or not common.runner_ok(os.path.join(run, "audit", done))[0]:
+            continue
+        for r in gap_rows(os.path.join(run, "audit", done[:-5] + ".out"), aliases):
+            if r["verdict"] not in ("지움", "고침", "옮김", "합침") or r["file"] not in kinds:
+                continue
+            ev = [{"type": "ai-judgment", "note": f"빈 곳 점검 {done[:-5]} «{r['kind']}»: {r['reason'][:200]}"}]
+            k = kinds[r["file"]]
+            front = r["line"] and any(u["kind"] == "front" for u in frag_at(units, r["file"], r["line"]))
+            if k == "memory-topic" and r["verdict"] == "지움" and ("끝난 작업" in r["kind"] or "검증 규모" in r["kind"] or not r["line"] or front):
+                add(r["file"], 1, 10 ** 6, {"action": "지움", "file": r["file"], "effect": f"{r['kind']}: {r['reason'][:200]}", "evidence": ev})
+            elif k == "memory-topic" and r["verdict"] == "옮김" and "전역" in r["kind"]:
+                text = open(os.path.join(run, "snap", r["file"]), encoding="utf-8", errors="replace").read()
+                m = re.search(r"(?m)^description:\s*(.+)$", text)
+                desc = (m.group(1).strip().strip("\"'") if m else "").strip()
+                it = {"action": "합침", "file": r["file"], "dest": GLOBAL, "effect": f"모든 레포에 해당: {r['reason'][:200]}", "evidence": ev}
+                if any(u["kind"] == "code" for u in units.get(r["file"], [])):
+                    it["needs"] = "new"  # a code block cannot be merged into a line; say what to carry over
+                elif desc:
+                    it["new"] = "- " + desc
+                else:
+                    it["needs"] = "new"
+                add(r["file"], 1, 10 ** 6, it)
+            elif r["line"] and k != "memory-topic" or (r["line"] and r["verdict"] in ("지움", "고침")):
+                fr = frag_at(units, r["file"], r["line"])
+                if not fr:
+                    continue
+                it = {"action": r["verdict"] if r["verdict"] in ("지움", "고침") else "고침", "file": r["file"],
+                      "lines": [fr[0]["lines"][0], fr[-1]["lines"][1]], "effect": f"{r['kind']}: {r['reason'][:250]}", "evidence": ev}
+                if r["verdict"] in ("옮김", "합침"):
+                    it["needs"] = "dest"  # where it goes is a person's call (often outside the copy)
+                if it["action"] == "고침" and "상속" in r["kind"]:
+                    hs = [u for u in units.get(r["file"], []) if u["kind"] == "heading"]
+                    heads = [u for u in hs if u["lines"][0] <= r["line"]][-1:] or [u for u in hs if 0 < u["lines"][0] - r["line"] <= 3][:1]
+                    if heads:  # the mark belongs on the section's heading (the one above, or one just below a comment line)
+                        fr = heads
+                        it["lines"] = fr[0]["lines"]
+                    it["mark"] = True
+                    it["new"] = fr[0]["text"] + " " + pat["scope_marks"][0]
+                elif it["action"] == "고침":
+                    old = "\n".join(u["text"] for u in fr)
+                    if "압박" in r["kind"] and unpress(old, pat["pressure"]) != old:
+                        it["new"] = unpress(old, pat["pressure"])
+                    else:
+                        it["needs"] = "new"
+                add(r["file"], it["lines"][0], it["lines"][1], it)
+    lint = json.load(open(os.path.join(run, "lint-before.json")))
+    for e in lint.get("errors", []):
+        m = re.match(r"^([^:]+):(\d+): broken link (\[\[([^\]]+)\]\]|\(([^)]+)\))", e)
+        if not m:
+            continue
+        file, line, target = m.group(1), int(m.group(2)), m.group(4) or m.group(5)
+        fr = frag_at(units, file, line)
+        if not fr:
+            continue
+        u = fr[0]
+        keep = [s["text"] for s in u["sentences"] if target not in s["text"]]
+        ev = [{"type": "ai-judgment", "note": f"기계 검사: 끊긴 링크 {target}"}]
+        if u["kind"] in ("item", "para") and keep and len(keep) < len(u["sentences"]):
+            prefix = re.match(r"^(\s*(?:[-*+]|\d+\.)\s+)", u["text"])
+            new = " ".join(keep)
+            if prefix and not new.lstrip().startswith(prefix.group(1).strip()):
+                new = prefix.group(1) + new.lstrip()
+            add(file, u["lines"][0], u["lines"][1], {"action": "고침", "file": file, "lines": u["lines"], "new": new,
+                                                     "effect": f"없는 파일 «{target}»을 가리킨다", "evidence": ev})
+        else:
+            add(file, u["lines"][0], u["lines"][1], {"action": "지움", "file": file, "lines": u["lines"],
+                                                     "effect": f"없는 파일 «{target}»을 가리킨다", "evidence": ev})
+    # merge by place: a whole-file item swallows line items in that file; overlapping line items become one
+    items = []
+    for file, a1, b1, it in sorted(cand, key=lambda x: (x[0], x[1], -RANK.get(x[3]["action"], 0))):
+        hit = next((x for x in items if x["file"] == file and x["_a"] <= b1 and x["_b"] >= a1), None)
+        if not hit:
+            items.append(dict(it, _a=a1, _b=b1))
+            continue
+        strong, weak = (hit, it) if RANK.get(hit["action"], 0) >= RANK.get(it["action"], 0) else (it, hit)
+        merged = dict(strong, _a=min(hit["_a"], a1), _b=max(hit["_b"], b1))
+        if "lines" in hit and "lines" in it and "lines" in strong:
+            merged["lines"] = [merged["_a"], merged["_b"]]
+        evs = []
+        for ev in strong.get("evidence", []) + weak.get("evidence", []):
+            if ev.get("type") == "official-audit" and ev is not None and ev in weak.get("evidence", []) and weak["action"] != strong["action"]:
+                ev = {"type": "ai-judgment", "note": f"공식 점검 {ev['finding']}은 «{weak['action']}» 권고 — 같은 자리에서 «{strong['action']}»",
+                      "finding": ev["finding"]}
+            if ev not in evs:
+                evs.append(ev)
+        merged["evidence"] = evs
+        if merged.get("action") == "고침" and weak["action"] == "고침":
+            mark = pat["scope_marks"][0]
+            if strong.get("mark") and weak.get("new"):  # the other rewrite of the heading, plus the mark
+                merged["new"] = weak["new"].rstrip() + " " + mark
+                merged.pop("needs", None)
+            elif weak.get("mark") and merged.get("new"):
+                merged["new"] = merged["new"].rstrip() + " " + mark
+            elif not merged.get("new") and weak.get("new"):
+                merged["new"] = weak["new"]
+                merged.pop("needs", None)
+            if strong.get("mark") or weak.get("mark"):
+                merged["mark"] = True
+        items[items.index(hit)] = merged
+    gone = {os.path.basename(x["file"])[:-3] for x in items if x["action"] in ("지움", "합침", "옮김") and "lines" not in x}
+    if gone:
+        rx = re.compile("|".join(re.escape(g) for g in sorted(gone, key=len, reverse=True)))
+        for file, us_ in units.items():
+            if kinds.get(file) == "memory-index" or os.path.basename(file)[:-3] in gone:
+                continue
+            for u in us_:
+                hit = [x for x in u["sentences"] if rx.search(x["text"])]
+                if not hit or u["kind"] not in ("item", "para", "row"):
+                    continue
+                cur = next((x for x in items if x["file"] == file and x["_a"] <= u["lines"][1] and x["_b"] >= u["lines"][0]), None)
+                keep = [x["text"] for x in u["sentences"] if not rx.search(x["text"])]
+                ev = {"type": "ai-judgment", "note": "이번에 지우는 파일을 가리키는 문장"}
+                if cur:
+                    if cur["action"] == "고침" and not cur.get("new") and cur.get("needs") == "new":
+                        if keep:  # the words to keep are the ones not pointing at a deleted file
+                            cur["new"] = " ".join(keep)
+                        else:
+                            cur["action"] = "지움"
+                        cur.pop("needs", None)
+                    elif cur["action"] == "고침" and cur.get("new"):
+                        kept = [x for x in re.split(r"(?<=[.!?。])\s+", cur["new"]) if not rx.search(x)]
+                        if kept:
+                            cur["new"] = " ".join(kept)
+                        else:  # nothing left but the dead links: the line goes
+                            cur["action"] = "지움"
+                            cur.pop("new", None)
+                    continue
+                prefix = re.match(r"^(\s*(?:[-*+]|\d+\.)\s+)", u["text"])
+                new = " ".join(keep)
+                if prefix and keep and not new.lstrip().startswith(prefix.group(1).strip()):
+                    new = prefix.group(1) + new.lstrip()
+                items.append({"action": "고침" if keep else "지움", "file": file, "lines": u["lines"], "_a": u["lines"][0], "_b": u["lines"][1],
+                              "effect": "지우는 파일을 가리켜 끊긴 링크가 된다", "evidence": [ev], **({"new": new} if keep else {})})
+    out = []
+    for n, it in enumerate(items, 1):
+        it = {k: v for k, v in it.items() if not k.startswith("_")}
+        if it["action"] == "지움" and it.get("lines") and it["lines"][1] >= 10 ** 6:
+            it.pop("lines")
+        out.append(dict({"id": f"S{n:03d}"}, **it))
+    dest = a.out or os.path.join(run, "items.jsonl")
+    with open(dest, "w", encoding="utf-8") as fh:
+        for it in out:
+            fh.write(json.dumps(it, ensure_ascii=False) + "\n")
+    lines = ["| id | 처리 | 자리 | 필요 | 생기는 일 |", "|---|---|---|---|---|"]
+    for it in out:
+        place = it["file"] + (f":{it['lines'][0]}" if it.get("lines") else " (파일 전체)")
+        lines.append(f"| {it['id']} | {it['action']}{' → ' + it['dest'] if it.get('dest') else ''} | {place} | {it.get('needs', '')} | "
+                     f"{it['effect'][:120].replace('|', '/')} |")
+    open(os.path.join(run, "skeleton.md"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    need = sum(1 for it in out if it.get("needs"))
+    print(f"skeleton: {len(out)} items ({need} need your words) -> {dest}; list: {os.path.join(run, 'skeleton.md')}")
+    return 0
+
+
+def merge_edits(items, edits):
+    """{"id", "drop": true} removes · {"id", fields…} updates that item · an id not there yet is a new item."""
+    by = {it["id"]: it for it in items}
+    order = [it["id"] for it in items]
+    for e in edits:
+        i = e.get("id")
+        if e.get("drop"):
+            by.pop(i, None)
+        elif i in by:
+            by[i].update({k: v for k, v in e.items() if k != "id"})
+            if e.get("new") or e.get("dest") or e.get("action") in ("지움", "그대로"):
+                by[i].pop("needs", None)
+        else:
+            by[i] = dict(e)
+            order.append(i)
+    return [by[i] for i in order if i in by]
+
+
+def apply(a):
+    run = a.run
+    items_p = a.items or os.path.join(run, "items.jsonl")
+    edits_p = a.edits or os.path.join(run, "items-edits.jsonl")
+    items = jl(items_p)
+    if os.path.exists(edits_p):
+        items = merge_edits(items, jl(edits_p))
+        os.replace(edits_p, edits_p + ".merged")
+    snap, draft = os.path.join(run, "snap"), os.path.join(run, "draft")
+    keep_index = {}
+    if os.path.isdir(draft):  # your index rewrite survives the rebuild
+        for rel in ledger.index_files(snap):
+            p = os.path.join(draft, rel)
+            if os.path.exists(p) and common.sha256_file(p) != common.sha256_file(os.path.join(snap, rel)):
+                keep_index[rel] = open(p, encoding="utf-8").read()
+        shutil.rmtree(draft)
+    shutil.copytree(snap, draft)
+    units = {}
+    for u in jl(os.path.join(run, "units-src.jsonl")):
+        units.setdefault(u["file"], []).append(u)
+    by_uid = {u["uid"]: u for us in units.values() for u in us}
+    edits, appends, gone, skipped = {}, {}, set(), []
+    for it in items:
+        act = it.get("action")
+        if it.get("held_by_user") or act == "그대로" or it.get("kind") == "index-repair":
+            continue
+        if it.get("needs"):
+            skipped.append(f"{it['id']}: needs {it['needs']}")
+            continue
+        us = [by_uid[x] for x in it.get("units", []) if x in by_uid]
+        if not us and it.get("file") and act != "더함":
+            fu = units.get(it["file"], [])
+            us = [u for u in fu if not it.get("lines") or (u["lines"][0] <= it["lines"][-1] and u["lines"][1] >= it["lines"][0])]
+        whole = act in ("지움", "옮김", "합침") and it.get("file") and not it.get("lines") and not it.get("units")
+        if whole:
+            gone.add(it["file"])
+        else:
+            for k, u in enumerate(us):
+                edits.setdefault(u["file"], []).append((u["lines"][0], u["lines"][1],
+                                                        it.get("new") if act == "고침" and k == 0 else None))
+        if act in ("옮김", "합침", "더함") and it.get("dest") and (it.get("new") or act == "옮김"):
+            body = it.get("new") or "\n".join(u["text"] for u in us)
+            appends.setdefault(it["dest"], []).append(body)
+    for rel in gone:
+        p = os.path.join(draft, rel)
+        if os.path.exists(p):
+            os.remove(p)
+    for rel, es in edits.items():
+        p = os.path.join(draft, rel)
+        if rel in gone or not os.path.exists(p):
+            continue
+        lines = open(p, encoding="utf-8").read().split("\n")
+        for s, e, new in sorted(set(es), key=lambda x: -x[0]):
+            lines[s - 1:e] = new.split("\n") if new is not None else []
+        txt = "\n".join(lines)
+        open(p, "w", encoding="utf-8").write(re.sub(r"\n{3,}", "\n\n", txt))
+    for rel, bodies in appends.items():
+        p = os.path.join(draft, rel)
+        txt = open(p, encoding="utf-8").read() if os.path.exists(p) else ""
+        open(p, "w", encoding="utf-8").write(txt.rstrip("\n") + "\n\n" + "\n".join(bodies) + "\n")
+    names = {os.path.basename(r) for r in gone}
+    for rel in ledger.index_files(snap):
+        p = os.path.join(draft, rel)
+        txt = keep_index.get(rel) or open(p, encoding="utf-8").read()
+        d = os.path.dirname(p)
+        out = [ln for ln in txt.split("\n") if not ((m := ledger.INDEX_LINE.match(ln)) and
+                                                     (os.path.basename(m.group(1)) in names or not os.path.exists(os.path.join(d, m.group(1)))))]
+        open(p, "w", encoding="utf-8").write("\n".join(out))
+    with open(items_p, "w", encoding="utf-8") as fh:
+        for it in items:
+            fh.write(json.dumps(it, ensure_ascii=False) + "\n")
+    print(f"draft rebuilt: {len(items)} items, {len(gone)} files removed, {len(edits)} files edited, {len(appends)} destinations"
+          + (f"; skipped {len(skipped)} (" + ", ".join(skipped[:8]) + (" …" if len(skipped) > 8 else "") + ")" if skipped else ""))
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser()
+    s = p.add_subparsers(dest="cmd", required=True)
+    k = s.add_parser("skeleton"); k.add_argument("--run", required=True); k.add_argument("--out")
+    x = s.add_parser("apply"); x.add_argument("--run", required=True); x.add_argument("--items"); x.add_argument("--edits")
+    a = p.parse_args()
+    return {"skeleton": skeleton, "apply": apply}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
