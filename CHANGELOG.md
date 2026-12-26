@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fixed, 16 new conflicts from shortened index descriptions. Below the preset bar ($5 and 15/15). Seventh run (item skeleton, draft rebuilt from items, approvals voided by
   changed items, index meaning check): $5.58, but the draft checks never all passed, so nothing was applied;
   the causes (whole-file items losing their whole-file flag after `fill`, and three others) are in `evals/README.md`.
+  Fixed since (not yet re-evaluated): whole-file items stay whole across rebuilds; an official «we keep it» in other words
+  («둡니다», «not applied») can be marked keep; `deviation` also clears a cited finding that was not followed; `fill`
+  follows a changed «new»; index lines that must shrink go to one rewrite runner through a worksheet and a checked apply;
+  `clean` also removes the runners' transcript folders.
 
 ### Changed
 

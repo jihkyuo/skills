@@ -326,8 +326,12 @@ def check_item(it, units, finds, msgs, docs, snapman):
                     bound = len(now) >= 15 and now in common.norm(f["claim"]) and body.count(now) == 1
                 if not bound:
                     why.append(f"finding {f['finding']} does not point at this item's place")
+                elif f.get("recommendation") != act and it.get("deviation"):
+                    # cited, not followed, with a reason the user sees: not a hold, and not an «official» tag either
+                    tags.append(f"[공식 점검 {f['finding']}: «{f.get('recommendation')}» 권고와 다르게 — 이유 있음]")
                 elif f.get("recommendation") != act:
-                    why.append(f"finding {f['finding']} recommends «{f.get('recommendation')}», item does «{act}»")
+                    why.append(f"finding {f['finding']} recommends «{f.get('recommendation')}», item does «{act}» — "
+                               f"follow it, or write the reason in «deviation»")
                 else:
                     tags.append(f"[공식 점검 {f['finding']}]")
                     if act in ("고침", "합침") and common.norm(it.get("new", "")) != common.norm(f.get("replacement", "") or "\0"):
@@ -446,12 +450,15 @@ def fill(a):
             elif it.get("action") not in ("지움", "옮김", "합침"):
                 us = []  # a partial rewrite must say which lines
             it["units"] = [u["uid"] for u in us]
+            if not it.get("lines") and it.get("action") in ("지움", "옮김", "합침"):
+                it["whole"] = True  # the ids are for the ledger; the item still means the whole file
             if not us:
                 notes.append(f"{it.get('id')}: no fragments at {it['file']} {it.get('lines', '')}")
         us = [by_id[x] for x in it.get("units", []) if x in by_id]
         if us and not it.get("now"):
             it["now"] = "\n".join(u["text"] for u in us)
-        if it.get("action") in ("고침", "합침") and us and not it.get("fate"):
+        if it.get("action") in ("고침", "합침") and us and (not it.get("fate") or it.get("filled") == "fate"):
+            owned = it.get("filled") == "fate"  # fill wrote these cells before: they follow the current «new», not the old one
             dest_file = it.setdefault("dest", us[0]["file"])
             p = os.path.join(a.after, dest_file)
             frags = fragments(open(p, encoding="utf-8", errors="replace").read()) if os.path.exists(p) else []
@@ -480,9 +487,16 @@ def fill(a):
                     lost_all |= {x for x in terms if x not in best}
                     flips_all |= flips(t, pat["flip_classes"]) ^ flips(best, pat["flip_classes"])
             it["fate"] = fate
-            it.setdefault("dropped_terms", sorted(lost_all))
-            if flips_all:
-                it["dropped_flips"] = sorted(set(it.get("dropped_flips", [])) | flips_all)
+            if owned:
+                it["dropped_terms"] = sorted(lost_all)
+                if flips_all:
+                    it["dropped_flips"] = sorted(flips_all)
+                else:
+                    it.pop("dropped_flips", None)
+            else:
+                it.setdefault("dropped_terms", sorted(lost_all))
+                if flips_all:
+                    it["dropped_flips"] = sorted(set(it.get("dropped_flips", [])) | flips_all)
             it["filled"] = "fate"
     with open(a.items, "w", encoding="utf-8") as fh:
         for it in items:
@@ -937,7 +951,8 @@ NP_WHY = {"keep", "outside", "tool"}
 NP_DEFER = re.compile(r"다음\s*(회차|판|번|단계|기회|에)|나중|추후|후속|이번\s*회차|우선\s*순위|급한|급하지|분량|양이\s*많|"
                       r"묶어서|한꺼번에|범위를\s*좁|next\s*(round|run|time)|\blater\b|priorit|too\s*many", re.I)
 NP_ASK = re.compile(r"사용자\s*(확인|에게|판단|결정)|확인\s*(후|받|하고)|물어|뜻이\s*(갈|약|바뀔|달라)|사람이\s*정|ask\s*the\s*user", re.I)
-KEEP_SAID = re.compile(r"정상|문제\s*(없|가\s*없)|그대로|유지|허용|괜찮|이상\s*없|\bok\b|\bfine\b|\bno\s*(issue|problem|change)", re.I)
+KEEP_SAID = re.compile(r"정상|문제\s*(없|가\s*없)|그대로|유지|허용|괜찮|이상\s*없|(?<![지고바])둡니다|(?<![지고바])둔다|남겨\s*둡|"
+                       r"적용하지\s*않(았|습|는)|대상이\s*아니|\bkeep\b|\bok\b|\bfine\b|\bno\s*(issue|problem|change)", re.I)
 
 
 def np_refusal(e, kind, run, finding=None):
@@ -952,7 +967,8 @@ def np_refusal(e, kind, run, finding=None):
     if why == "keep":
         if kind != "finding":
             return "keep is only for a finding the audit itself said to leave; to keep a line by your own judgment, propose a «그대로» item"
-        if not (finding and (finding.get("recommendation") == "그대로" or KEEP_SAID.search(finding.get("claim", "")))):
+        if not (finding and (finding.get("recommendation") == "그대로" or
+                             (finding.get("recommendation") not in ("고침", "지움", "옮김", "합침") and KEEP_SAID.search(finding.get("claim", ""))))):
             return "keep, but the finding itself does not say the line is fine — propose a «그대로» item if you judge so"
     if why in ("outside", "tool") and not where:
         return f"why={why} needs «where» (the place outside the copy, or the tool that owns the block)"

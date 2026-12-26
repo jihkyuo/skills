@@ -177,6 +177,7 @@ SKILL.md의 «무엇»을 Claude Code에서 «어떻게» 하는지. `SK` = 이 
     "official_turns": 6,
     "official_out": 16000,
     "rubric_out": 30000,
+    "rewrite_out_per_line": 70,
     "mirror_out": {
       "awards": 4000,
       "gallery": 14000
@@ -213,11 +214,12 @@ $S prepare --run $RUN [--exclude <뺄 후보> ...]                       # 관�
 $S audit --run $RUN --budget <USD>                                    # 실행자 띄우고 기다림 → RUN/findings.md
 $S wait --run $RUN                                                    # audit·reaudit·mirror가 exit 3이면
 $S draft --run $RUN                                                   # 3단계: 뼈대·네 고침·초안 다시 짓기·목차 수리·검사 (통과할 때까지)
+$S index --run $RUN                                                   # 목차가 80%를 넘을 때: 작업표 → 실행자 1번(+1) → 뜻 대조해 반영
 python3 $SK/scripts/ledger.py approve --run $RUN --items $RUN/items.jsonl --reply-file $RUN/reply-2.txt --harness $H
 $S apply --run $RUN                                                   # 백업·적용·기계 검사·재점검(바뀐 것만, 실행자 1개)
 $S mirror --run $RUN                                                  # 거울: 관문 ①-가에서 «예»일 때만
 $S cost --run $RUN                                                    # 실행자별 캐시 쓰기 5분/1시간·읽기·출력
-$S clean --run $RUN [--keep-backup] [--yes]                           # 실행 폴더 지우기 (--yes 없이는 목록만)
+$S clean --run $RUN [--keep-backup] [--yes]                           # 실행 폴더와 실행자 대화 기록 폴더 지우기 (--yes 없이는 목록만)
 ```
 
 `audit`·`wait`·`reaudit`·`apply`·`mirror`는 실행자를 최대 9분(`--max 540`) 기다린다 — 셸 명령 제한 시간을 10분(600000ms)으로 주고 부른다. 제한 시간에 끊겨도 실행자는 따로 돌고 있으니 `wait`를 다시 부른다.

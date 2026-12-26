@@ -161,6 +161,22 @@ class Ledger(Env):
         code, out = self.check([dict(base, deviation="사용자가 묻기를 원한 발언이 있다")])
         self.assertEqual(code, 0, out)
 
+    def test_deviation_also_covers_cited_official_finding(self):
+        """Seen in the 7th run: the item cited the official finding, kept the line with a reason, and stayed held."""
+        self.audit("U1", "official-tool", "## 보고 — 발견\n| # | 위치 | 원문 | 권고 |\n|---|---|---|---|\n"
+                   "| 1 | `config/CLAUDE.md:3` | «불확실하면 묻는다» | rewrite |\n")
+        self.ok("ledger.py", "findings", "--run", self.run_dir)
+        u = self.uid("CLAUDE.md", "불확실하면 묻는다")
+        base = {"id": "P01", "action": "그대로", "units": [u["uid"]], "now": "불확실하면 묻는다", "effect": "e",
+                "evidence": [{"type": "official-audit", "finding": "U1#1"}]}
+        code, out = self.check([base])
+        self.assertEqual(code, 1, "without a reason, citing a finding and not following it is held")
+        code, out = self.check([dict(base, deviation="전역의 다른 줄이 같은 기준을 쓴다 — 지우면 둘이 어긋난다")])
+        self.assertEqual(code, 0, out)
+        tags = json.loads(open(os.path.join(self.run_dir, "items-checked.jsonl")).readline())["tags"]
+        self.assertTrue(any("다르게" in t for t in tags), tags)
+        self.assertFalse(any(t.startswith("[공식 점검 U1#1]") for t in tags), "not shown as if the audit backed the item")
+
     def test_real_report_shape(self):
         self.audit("U1", "official-tool",
                    "## 보고서 — diff를 제안하는 것\n\n| # | 위치 | 증거 | 왜 | 조치 |\n|---|---|---|---|---|\n"
@@ -216,6 +232,21 @@ class Ledger(Env):
         code, out = run("ledger.py", "account", "--run", self.run_dir, "--items", items, "--not-proposed", np_, "--out", os.path.join(self.d, "acc.md"))
         self.assertEqual(code, 0, out)
         self.assertIn("[outside: repo:frontend]", open(os.path.join(self.d, "acc.md")).read())
+
+    def test_keep_said_in_other_words(self):
+        """Seen in the 7th run: «… 둡니다» / «… 적용하지 않았습니다» bullets without a place could get no fate at all."""
+        self.audit("U1", "official-tool", "## 발견\n\n| # | 위치 | 원문 | 권고 |\n|---|---|---|---|\n| 1 | `CLAUDE.md:3` | «불확실하면 묻는다» | rewrite |\n\n"
+                   "- 에이전트 `description`의 \"PROACTIVELY\"는 트리거 문구라서 둡니다.\n- 코드 소유권 점검은 이 모델 대상이라 적용하지 않았습니다.\n"
+                   "- 이 줄은 지웁니다.\n")
+        self.ok("ledger.py", "findings", "--run", self.run_dir)
+        u = self.uid("CLAUDE.md", "불확실하면")
+        items = self.items([{"id": "P01", "action": "고침", "units": [u["uid"]], "now": "불확실하면 묻는다", "effect": "e",
+                             "evidence": [{"type": "official-audit", "finding": "U1#1"}], "new": "x"}])
+        np_ = write(os.path.join(self.d, "np.jsonl"), "".join(json.dumps({"finding": f, "why": "keep"}) + "\n" for f in ("U1#2", "U1#3", "U1#4")))
+        code, out = run("ledger.py", "account", "--run", self.run_dir, "--items", items, "--not-proposed", np_, "--out", os.path.join(self.d, "acc.md"))
+        self.assertNotIn("missing U1#2", out, "«둡니다» is the audit keeping it")
+        self.assertNotIn("missing U1#3", out, "«적용하지 않았습니다» asks for no change")
+        self.assertIn("missing U1#4", out, "«지웁니다» is not a keep")
 
     def test_not_proposed_only_for_real_blocks(self):
         self.audit("U1", "official-tool",
@@ -336,6 +367,23 @@ class Ledger(Env):
         self.assertIn("only", it["P1"].get("dropped_flips", []), "«만» appearing is a scope change shown for separate approval")
         code, out = run("ledger.py", "coverage", "--run", self.run_dir, "--items", p, "--before", snap, "--after", after)
         self.assertEqual(code, 0, out)
+
+    def test_fill_follows_a_changed_new_text(self):
+        """Seen in the 7th run: the item's «new» changed between rounds and fill kept the old fate / dropped words."""
+        snap, after = os.path.join(self.run_dir, "snap"), os.path.join(self.d, "after")
+        os.system(f"rm -rf '{after}'; cp -R '{snap}' '{after}'")
+        write(os.path.join(after, "config", "CLAUDE.md"), "# rules\n\n- 불확실하면 묻는다.\n- 설명은 쉽고 짧게 한다.\n")
+        it = {"id": "P2", "action": "고침", "file": "config/CLAUDE.md", "lines": [4, 4], "effect": "e", "evidence": [{"type": "ai-judgment", "note": "n"}]}
+        p = self.items([dict(it, new="- 설명은 쉽고 짧게 한다.")])
+        self.ok("ledger.py", "fill", "--run", self.run_dir, "--items", p, "--after", after)
+        first = json.loads(open(p).readline())
+        write(os.path.join(after, "config", "CLAUDE.md"), "# rules\n\n- 불확실하면 묻는다.\n- 짧게 한다.\n")
+        first["new"] = "- 짧게 한다."
+        write(p, json.dumps(first, ensure_ascii=False) + "\n")
+        self.ok("ledger.py", "fill", "--run", self.run_dir, "--items", p, "--after", after)
+        code, out = run("ledger.py", "coverage", "--run", self.run_dir, "--items", p, "--before", snap, "--after", after)
+        self.assertEqual(code, 0, out)
+        self.assertIn("설명", json.loads(open(p).readline())["dropped_terms"], "the words the new text dropped are listed again")
 
     def test_scope_mark_is_allowed_but_approved_separately(self):
         """Seen: the rubric says mark main-session-only sections, and coverage refused the mark as unsourced new text."""

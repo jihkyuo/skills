@@ -68,5 +68,64 @@ class Draft(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.r, "items-edits.jsonl.merged")))
 
 
+    def test_rebuild_twice_still_deletes_whole_files(self):
+        """Seen in the 7th run: check's fill gave whole-file items fragment ids, so the next rebuild kept the files."""
+        run("draft.py", "skeleton", "--run", self.r)
+        d = os.path.join(self.r, "draft")
+        for _ in range(2):
+            code, out = run("draft.py", "apply", "--run", self.r)
+            self.assertEqual(code, 0, out)
+            code, out = run("ledger.py", "fill", "--run", self.r, "--items", os.path.join(self.r, "items.jsonl"), "--after", d)
+            self.assertEqual(code, 0, out)
+        code, out = run("draft.py", "apply", "--run", self.r)
+        self.assertFalse(os.path.exists(os.path.join(d, M + "pr-7-state.md")), "a whole-file 지움 deletes the file on every rebuild")
+        self.assertFalse(os.path.exists(os.path.join(d, M + "go.md")), "a whole-file 합침 removes the source on every rebuild")
+        self.assertEqual(open(os.path.join(d, "config/CLAUDE.md")).read().count("- 계획된 단계는 묻지 말고 진행"), 1,
+                         "the merged line is added once, not once per rebuild")
+
+
+    def test_item_covering_every_fragment_is_whole_file(self):
+        """Items written before the «whole» mark (or by hand) list every fragment id of the file: still a file delete."""
+        ids = [u["uid"] for u in map(json.loads, open(os.path.join(self.r, "units-src.jsonl"))) if u["file"] == M + "pr-7-state.md"]
+        write(os.path.join(self.r, "items.jsonl"), json.dumps({"id": "P1", "action": "지움", "file": M + "pr-7-state.md", "units": ids,
+                                                               "effect": "e", "evidence": [{"type": "ai-judgment", "note": "n"}]}) + "\n")
+        code, out = run("draft.py", "apply", "--run", self.r)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(os.path.join(self.r, "draft", M + "pr-7-state.md")))
+
+    def test_index_worksheet_and_checked_answers(self):
+        """The index rewrite goes through a worksheet (only the lines that must shrink) and a checked apply."""
+        import datetime
+        lim = limits(self.r)
+        d = os.path.join(self.r, "draft")
+        os.system(f"rm -rf '{d}'; cp -R '{os.path.join(self.r, 'snap')}' '{d}'")
+        long = "계획된 단계는 묻지 말고 진행하되 결과를 보고하고 " + "다음 단계도 같은 방식으로 이어서 처리한다 " * 6
+        lines = ["- [go](go.md) — " + long.strip()] + [f"- [t{i}](t{i}.md) — 짧은 설명 {i}" for i in range(5)]
+        write(os.path.join(d, M + "MEMORY.md"), "\n".join(lines) + "\n")
+        for i in range(5):
+            write(os.path.join(d, M + f"t{i}.md"), f"---\nname: t{i}\ndescription: 짧은 설명 {i}\n---\n본문\n")
+        json.dump({"checked_on": datetime.date.today().isoformat(), "values": {"memory_index_max_lines": 200, "memory_index_max_bytes": 500}},
+                  open(lim, "w"))
+        code, out = run("draft.py", "index-sheet", "--run", self.r, "--limits", lim)
+        self.assertEqual(code, 0, out)
+        sheet = json.load(open(os.path.join(self.r, "index-sheet.json")))
+        self.assertEqual([x["target"] for x in sheet["lines"]], ["go.md"], "only the lines that must shrink are on the sheet")
+        cap = sheet["lines"][0]["max_bytes"]
+        ans = os.path.join(self.r, "answers.json")
+        json.dump({"go.md": "계획된 단계는 묻지 말고 진행하되"}, open(ans, "w"), ensure_ascii=False)
+        code, out = run("draft.py", "index-apply", "--run", self.r, "--answers", ans)
+        self.assertIn("cut short", out, "a prefix of the old text is refused")
+        json.dump({"go.md": "계획된 단계는 진행하고 결과를 보고"}, open(ans, "w"), ensure_ascii=False)
+        code, out = run("draft.py", "index-apply", "--run", self.r, "--answers", ans)
+        self.assertIn("lost", out, "dropping «묻지 말고» is refused")
+        self.assertIn(long.strip()[:20], open(os.path.join(d, M + "MEMORY.md")).read(), "a refused answer leaves the line as it was")
+        good = "계획한 단계는 묻지 않고 진행해 결과를 보고한다"
+        self.assertLessEqual(len(good.encode()), cap)
+        json.dump({"go.md": good}, open(ans, "w"), ensure_ascii=False)
+        code, out = run("draft.py", "index-apply", "--run", self.r, "--answers", ans)
+        self.assertEqual(code, 0, out)
+        self.assertIn("- [go](go.md) — " + good, open(os.path.join(d, M + "MEMORY.md")).read())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,12 @@
              machine check: broken link outside the index    -> 고침 that drops the sentence holding the link
            The memory index is left to index-fix. Items that need words from you carry "needs": "new".
            Writes RUN/skeleton.md (one line per item) next to the items.
+  index-sheet --run RUN [--limits RUN/limits.json] [--target 0.8]
+           the memory index lines that must shrink for the draft index to fit 80% of the limit (one byte cap for all,
+           filled so short lines keep their room) -> RUN/index-sheet.json, for one rewrite call instead of many turns
+  index-apply --run RUN --answers F.json     {"<target file>": "new description", …} into the draft index; an answer
+           that is the start of the old text, loses a ban / limit / «all», or passes its cap is refused and the line
+           stays as it was (listed in RUN/index-refused.json)
   apply    --run RUN [--items RUN/items.jsonl] [--edits RUN/items-edits.jsonl]
            merge your edits first (lines {"id": "S012", "new": "…"} · {"id": "S013", "drop": true} · a whole new item),
            then rebuild RUN/draft from RUN/snap: every item with what it needs is applied; the memory index keeps your
@@ -256,8 +262,9 @@ def skeleton(a):
     out = []
     for n, it in enumerate(items, 1):
         it = {k: v for k, v in it.items() if not k.startswith("_")}
-        if it["action"] == "지움" and it.get("lines") and it["lines"][1] >= 10 ** 6:
+        if it.get("lines") and it["lines"][1] >= 10 ** 6:  # whole file: say so, so later filled ids do not turn it into lines
             it.pop("lines")
+            it["whole"] = True
         out.append(dict({"id": f"S{n:03d}"}, **it))
     dest = a.out or os.path.join(run, "items.jsonl")
     with open(dest, "w", encoding="utf-8") as fh:
@@ -325,7 +332,9 @@ def apply(a):
         if not us and it.get("file") and act != "더함":
             fu = units.get(it["file"], [])
             us = [u for u in fu if not it.get("lines") or (u["lines"][0] <= it["lines"][-1] and u["lines"][1] >= it["lines"][0])]
-        whole = act in ("지움", "옮김", "합침") and it.get("file") and not it.get("lines") and not it.get("units")
+        all_ids = {u["uid"] for u in units.get(it.get("file"), [])}
+        whole = act in ("지움", "옮김", "합침") and it.get("file") and not it.get("lines") and \
+            (it.get("whole") or not it.get("units") or (all_ids and all_ids <= set(it.get("units", []))))
         if whole:
             gone.add(it["file"])
         else:
@@ -368,13 +377,104 @@ def apply(a):
     return 0
 
 
+def index_entries(path):
+    out = []
+    for i, ln in enumerate(open(path, encoding="utf-8").read().split("\n")):
+        m = ledger.INDEX_LINE.match(ln)
+        if m and m.group(2):
+            out.append({"i": i, "line": ln, "target": m.group(1), "desc": m.group(2).strip(), "prefix": ln[: ln.rfind(m.group(2))]})
+    return out
+
+
+def index_sheet(a):
+    run = a.run
+    lim = json.load(open(a.limits or os.path.join(run, "limits.json"), encoding="utf-8"))["values"]
+    tb, tl = int(int(lim["memory_index_max_bytes"]) * a.target), int(int(lim["memory_index_max_lines"]) * a.target)
+    draft = os.path.join(run, "draft")
+    sheet = {"rules": "뜻 전체를 한 문장으로. 앞부분만 남기지 않는다. 부정(하지 마라·않는다)·범위(만·모든·항상)는 그대로 둔다. "
+                      "max_bytes(UTF-8 바이트) 안으로. 날짜·출처 괄호는 주제 파일에 있으니 빼도 된다.", "lines": [], "files": {}}
+    for rel in ledger.index_files(draft):
+        p = os.path.join(draft, rel)
+        text = open(p, encoding="utf-8").read()
+        es = index_entries(p)
+        size = len(text.encode("utf-8"))
+        budget = tb - (size - sum(len(e["desc"].encode()) for e in es))
+        lens = [len(e["desc"].encode()) for e in es]
+        lo, hi = 0, max(lens or [0])
+        while lo < hi:  # the largest cap c with sum(min(len, c)) <= budget
+            c = (lo + hi + 1) // 2
+            if sum(min(n, c) for n in lens) <= budget:
+                lo = c
+            else:
+                hi = c - 1
+        cap = lo
+        over = [e for e in es if len(e["desc"].encode()) > cap] if size > tb else []
+        lines_over = len(text.splitlines()) > tl
+        sheet["files"][rel] = {"bytes": size, "target_bytes": tb, "cap": cap, "lines_over_target": lines_over}
+        d = os.path.dirname(p)
+        for e in over:
+            tp = os.path.join(d, e["target"])
+            m = re.search(r"(?m)^description:\s*(.+)$", open(tp, encoding="utf-8", errors="replace").read()) if os.path.exists(tp) else None
+            sheet["lines"].append({"file": rel, "target": e["target"], "now": e["desc"], "max_bytes": cap,
+                                   "topic_description": (m.group(1).strip().strip("\"'") if m else "")[:300]})
+        print(f"{rel}: {size} bytes (target {tb}) · cap {cap} bytes · {len(over)} lines to rewrite"
+              + (" · still over the line target: drop or merge lines" if lines_over else ""))
+    json.dump(sheet, open(os.path.join(run, "index-sheet.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    return 0
+
+
+def index_apply(a):
+    run = a.run
+    pat = common.patterns()
+    sheet = json.load(open(os.path.join(run, "index-sheet.json"), encoding="utf-8"))
+    raw = open(a.answers, encoding="utf-8").read()
+    ans = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])
+    by = {(x["file"], x["target"]): x for x in sheet["lines"]}
+    only = {x["target"]: x for x in sheet["lines"]}
+    refused, done = [], 0
+    files = {}
+    for key, new in ans.items():
+        x = by.get(tuple(key.split("::", 1))) if "::" in key else only.get(key)
+        if not x or not isinstance(new, str):
+            refused.append({"target": key, "why": "not on the sheet"})
+            continue
+        was, now = common.norm(x["now"]), common.norm(new.strip().lstrip("—- ").strip())
+        why = []
+        if len(now) < len(was) and was.startswith(now.rstrip(" .…")):
+            why.append("cut short: the start of the old text — rewrite the whole meaning")
+        lost = ledger.flips(was, pat["flip_classes"]) - ledger.flips(now, pat["flip_classes"])
+        if lost:
+            why.append(f"lost {sorted(lost)}: keep the ban, limit or scope")
+        if len(now.encode()) > x["max_bytes"] * 1.1:
+            why.append(f"too long: {len(now.encode())} bytes > {x['max_bytes']}")
+        if why:
+            refused.append({"target": x["target"], "now": x["now"], "answer": now, "why": "; ".join(why)})
+            continue
+        files.setdefault(x["file"], {})[x["target"]] = now
+    for rel, repl in files.items():
+        p = os.path.join(run, "draft", rel)
+        lines = open(p, encoding="utf-8").read().split("\n")
+        for e in index_entries(p):
+            if e["target"] in repl:
+                lines[e["i"]] = e["prefix"] + repl[e["target"]]
+                done += 1
+        open(p, "w", encoding="utf-8").write("\n".join(lines))
+    json.dump(refused, open(os.path.join(run, "index-refused.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    print(f"index rewrite: {done} applied, {len(refused)} refused (left as they were)")
+    for r in refused[:20]:
+        print(f"  refused {r['target']}: {r['why']}")
+    return 1 if refused else 0
+
+
 def main():
     p = argparse.ArgumentParser()
     s = p.add_subparsers(dest="cmd", required=True)
     k = s.add_parser("skeleton"); k.add_argument("--run", required=True); k.add_argument("--out")
     x = s.add_parser("apply"); x.add_argument("--run", required=True); x.add_argument("--items"); x.add_argument("--edits")
+    ix = s.add_parser("index-sheet"); ix.add_argument("--run", required=True); ix.add_argument("--limits"); ix.add_argument("--target", type=float, default=0.8)
+    ia = s.add_parser("index-apply"); ia.add_argument("--run", required=True); ia.add_argument("--answers", required=True)
     a = p.parse_args()
-    return {"skeleton": skeleton, "apply": apply}[a.cmd](a)
+    return {"skeleton": skeleton, "apply": apply, "index-sheet": index_sheet, "index-apply": index_apply}[a.cmd](a)
 
 
 if __name__ == "__main__":

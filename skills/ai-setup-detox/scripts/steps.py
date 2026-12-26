@@ -8,6 +8,7 @@
   wait    --run RUN [--max S]                                       keep waiting after exit 3 (then the same tail)
   check   --run RUN [--items I] [--not-proposed F]                  fill, draft lint, item check, coverage, account, render
   draft   --run RUN                                                 skeleton (once) + your edits + rebuilt draft + index repair + check
+  index   --run RUN [--model M]                                     index lines over 80%: one rewrite runner + checked apply (+1 retry)
   apply   --run RUN [--model M] [--reaudit-usd N] [--max S]         backup, apply, lint after, then reaudit
   reaudit --run RUN [--model M] [--reaudit-usd N] [--max S]         one official runner over what changed (budget permitting)
   mirror-plan --run RUN [--max-lines N]                             mirror reading list and its cost estimate (no spend)
@@ -193,6 +194,14 @@ def prepare(a):
             os.path.getsize(os.path.join(run, "audit", u["id"] + ".prompt"))
         est = estimate(loc, "official" if official else "rubric", nbytes)
         plan.append({"unit": u["id"], "kind": "official" if official else "rubric", "files": len(u["files"]), "estimate": est, "cap": cap_of(est)})
+    lim_v = json.load(open(os.path.join(run, "limits.json")))["values"]
+    for rel in __import__("ledger").index_files(os.path.join(run, "snap")):
+        b = os.path.getsize(os.path.join(run, "snap", rel))
+        if b > 0.8 * int(lim_v["memory_index_max_bytes"]):  # likely needs the rewrite runner after the deletions
+            n = sum(1 for ln in open(os.path.join(run, "snap", rel), encoding="utf-8") if ln.lstrip().startswith(("- [", "* [")))
+            e, pr = loc["estimate"], loc["prices_per_mtok"]
+            est = round(((b / e["bytes_per_token"] + e["runner_base_tokens"]) * pr["write_5m"] + n * e.get("rewrite_out_per_line", 70) * pr["output"]) / 1e6, 2)
+            plan.append({"unit": "index", "kind": "rewrite", "files": 1, "estimate": est, "cap": max(0.5, round(est * 1.6, 1))})
     json.dump(plan, open(os.path.join(run, "plan.json"), "w"), indent=1)
     st = common.load_state(run)
     print(f"limits {'verified against the official doc' if verified else 'NOT verified (fallback = gap)'}; "
@@ -201,9 +210,11 @@ def prepare(a):
     print("| unit | kind | files | estimate | cap |\n|---|---|---|---|---|")
     for p in plan:
         print(f"| {p['unit']} | {p['kind']} | {p['files']} | ${p['estimate']} | ${p['cap']} |")
-    est_audit = sum(p["estimate"] for p in plan)
+    est_audit = sum(p["estimate"] for p in plan if p["kind"] != "rewrite")
     est_re = plan[0]["estimate"] if plan else 0
-    print(f"first audit ~${est_audit:.2f} (caps ${sum(p['cap'] for p in plan):.1f}) · re-audit ~${est_re:.2f} (cap ${cap_of(est_re):.1f})")
+    rw = [p for p in plan if p["kind"] == "rewrite"]
+    print(f"first audit ~${est_audit:.2f} (caps ${sum(p['cap'] for p in plan if p['kind'] != 'rewrite'):.1f}) · re-audit ~${est_re:.2f} "
+          f"(cap ${cap_of(est_re):.1f})" + (f" · index rewrite ~${rw[0]['estimate']} (cap ${rw[0]['cap']})" if rw else ""))
     print(f"scope now {st['scope']} (units not run yet count as gaps); gaps besides units: "
           + str(sum(1 for g in st["gaps"] if g.get("source") != "runner")))
     print("next: gate 1 budget -> steps.py audit --budget <USD>")
@@ -360,9 +371,78 @@ def draft(a):
         place = r.get("file", "") + (f":{r['lines'][0]}" if r.get("lines") else "")
         print(f"  {r['id']} {r.get('action')} {place} — {r.get('needs') and 'needs ' + r['needs'] or 'question'}: "
               f"{(r.get('question') or r.get('effect') or '')[:160]}")
-    if "target" in plan:  # the index is still over 80%: rewrite the lines index-plan names (whole meaning, no cuts)
-        print("index: " + " / ".join(plan.splitlines()[:2]))
+    if "target" in plan and "already inside" not in plan:  # still over 80%: one rewrite runner, not many turns of yours
+        print("index: " + plan.splitlines()[0] + f" — run: python3 {os.path.abspath(__file__)} index --run {run}, then draft again")
     return code
+
+
+INDEX_PROMPT = """메모리 목차 줄의 설명을 다시 쓴다. 파일은 읽지도 고치지도 않는다. 아래 JSON만 본다.
+규칙: {rules}
+줄마다 `now`(지금 설명)를 `max_bytes` 안의 한 문장으로 다시 쓴다. `topic_description`은 그 주제 파일의 설명(참고용)이다.
+{retry}출력은 JSON 객체 하나뿐이다: {{"<target>": "<새 설명>", ...}} — 설명 앞에 «—»나 링크를 붙이지 않는다.
+
+{sheet}
+"""
+
+
+def index(a):
+    """Rewrite the index lines that must shrink in one runner call (and one retry for refused lines), then check them."""
+    run = a.run
+    loc = loc_of(run)
+    if "runner" not in loc:
+        print("STOP: this harness file has no runner block — rewrite the lines in RUN/index-sheet.json yourself, then draft.py index-apply")
+        return 2
+    import runner
+    d = os.path.join(run, "index")
+    os.makedirs(d, exist_ok=True)
+    for attempt in (1, 2):
+        if attempt == 1:
+            py("draft.py", "index-sheet", "--run", run, tail=4)
+        sheet = json.load(open(os.path.join(run, "index-sheet.json"), encoding="utf-8"))
+        lines = sheet["lines"]
+        retry = ""
+        if attempt == 2:
+            refused = json.load(open(os.path.join(run, "index-refused.json"), encoding="utf-8"))
+            if not refused:
+                break
+            keep = {r["target"] for r in refused}
+            lines = [x for x in lines if x["target"] in keep]
+            why = {r["target"]: r["why"] for r in refused}
+            for x in lines:
+                x["refused_because"] = why[x["target"]]
+            retry = "지난 답이 거절된 줄만 다시 준다(`refused_because`가 이유). 이유를 고쳐 다시 쓴다.\n"
+        if not lines:
+            print("index: nothing to rewrite")
+            return 0
+        prompt = INDEX_PROMPT.format(rules=sheet["rules"], retry=retry, sheet=json.dumps(lines, ensure_ascii=False, indent=0))
+        pp = os.path.join(d, f"rewrite{attempt}.prompt")
+        open(pp, "w", encoding="utf-8").write(prompt)
+        e, pr = loc["estimate"], loc["prices_per_mtok"]
+        est = round(((len(prompt.encode()) / e["bytes_per_token"] + e["runner_base_tokens"]) * pr["write_5m"]
+                     + len(lines) * e.get("rewrite_out_per_line", 70) * pr["output"]) / 1e6, 2)
+        cap = max(0.5, round(est * 1.6, 1))
+        st = common.load_state(run)
+        room = (st.get("budget_usd") or 0) - runner.spent(run)
+        print(f"index rewrite {attempt}: {len(lines)} lines, estimate ${est}, cap ${cap}, budget left ${room:.2f}")
+        if cap > room:
+            print(f"STOP: the budget left does not cover it. Ask for ${cap - room:.2f} more (runner.py budget), then run index again")
+            return 2
+        name = f"rewrite{attempt}"
+        if not os.path.exists(os.path.join(d, name + ".meta.json")):
+            py("runner.py", "launch", "--run", run, "--dir", d, "--name", name, "--producer", "rewrite", "--stdin", pp, "--budget", cap,
+               "--", *runner_cmd(loc, cap, "", [], a.model))
+        if py("runner.py", "wait", "--dir", d, "--names", name, "--max", a.max)[0] == 3:
+            print(f"still running — run again: python3 {os.path.abspath(__file__)} index --run {run}")
+            return 3
+        import ledger
+        ans = os.path.join(d, name + ".answer.json")
+        open(ans, "w", encoding="utf-8").write(ledger.out_text(os.path.join(d, name + ".out")))
+        code, _ = py("draft.py", "index-apply", "--run", run, "--answers", ans, tail=8)
+        if code == 0:
+            break
+    left = json.load(open(os.path.join(run, "index-refused.json"), encoding="utf-8"))
+    print(f"index: {len(left)} lines still refused" + (" — rewrite those few yourself in RUN/draft, then draft" if left else " — now run draft"))
+    return 0
 
 
 def apply(a):
@@ -516,11 +596,12 @@ def clean(a):
     loc = loc_of(run)
     gone = [run if not a.keep_backup else os.path.join(run, x) for x in ([""] if not a.keep_backup else sorted(os.listdir(run)))]
     gone = [g.rstrip("/") for g in gone if not (a.keep_backup and os.path.basename(g) == "backup")]
-    tdir = loc["runner"].get("transcript_dir")
-    if tdir:  # the mirror runners' own transcripts (audit runners keep none)
-        enc = re.sub(r"[/.]", "-", os.path.join(run, "mirror"))
-        gone += [p for p in glob.glob(os.path.expanduser(tdir.format(encoded=enc)))]
-    print("deleting removes (message extracts, mirror results, frozen copy, draft" + (", backup" if not a.keep_backup else "") + "):")
+    tdir = loc.get("runner", {}).get("transcript_dir")
+    if tdir:  # the runners' own transcripts: every folder named after a working folder inside this run (mirror, work/…)
+        enc = re.sub(r"[/.]", "-", run)
+        gone += sorted(glob.glob(os.path.expanduser(tdir.format(encoded=enc))) + glob.glob(os.path.expanduser(tdir.format(encoded=enc + "-*"))))
+    print("deleting removes (message extracts, mirror results, frozen copy, draft, runner transcripts"
+          + (", backup" if not a.keep_backup else "") + "):")
     for g in gone:
         print("  " + g)
     if not a.keep_backup:
@@ -545,6 +626,7 @@ def main():
     x = s.add_parser("wait"); x.add_argument("--run", required=True); x.add_argument("--max", type=int, default=540)
     x = s.add_parser("check"); x.add_argument("--run", required=True); x.add_argument("--items"); x.add_argument("--not-proposed")
     x = s.add_parser("draft"); x.add_argument("--run", required=True); x.add_argument("--items"); x.add_argument("--not-proposed")
+    x = s.add_parser("index"); x.add_argument("--run", required=True); x.add_argument("--model"); x.add_argument("--max", type=int, default=540)
     x = s.add_parser("apply"); x.add_argument("--run", required=True); x.add_argument("--model"); x.add_argument("--reaudit-usd", type=float)
     x.add_argument("--max", type=int, default=540)
     x = s.add_parser("reaudit"); x.add_argument("--run", required=True); x.add_argument("--model"); x.add_argument("--reaudit-usd", type=float)
@@ -557,7 +639,7 @@ def main():
     a = p.parse_args()
     if a.cmd != "start":
         a.run = os.path.abspath(os.path.expanduser(a.run))
-    return {"start": start, "prepare": prepare, "audit": audit, "wait": wait, "check": check, "draft": draft, "apply": apply, "reaudit": reaudit,
+    return {"start": start, "prepare": prepare, "audit": audit, "wait": wait, "check": check, "draft": draft, "index": index, "apply": apply, "reaudit": reaudit,
             "mirror-plan": mirror_plan, "mirror": mirror, "cost": cost, "clean": clean}[a.cmd](a)
 
 
