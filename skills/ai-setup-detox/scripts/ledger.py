@@ -114,7 +114,9 @@ def parse_findings(text, unit, snap_rels):
             continue
         is_row = ln.startswith("|")
         is_block = re.match(r"^(\d+\.|[-*])\s+\*\*", ln) or re.match(r"^\*\*[A-Z]?\d+\.", ln) \
-            or (kind == "finding" and re.match(r"^(\d+\.|[-*])\s+\S", ln))  # plain bullets in a findings section are findings too
+            or (kind == "finding" and re.match(r"^(\d+\.|[-*])\s+\S", ln)) \
+            or (kind != "finding" and re.match(r"^(\d+\.|[-*])\s+\S", ln) and LOC.search(ln) and REC_RX.search(ln))
+        # plain bullets in a findings section are findings; elsewhere, a bullet naming a file and a change is listed too
         if not (is_row or is_block):
             continue
         if is_row and header is None:
@@ -170,6 +172,14 @@ def parse_findings(text, unit, snap_rels):
         f["atomic"] = why is None
         if why:
             f["unusable"] = why
+            if len(recs) == 1:  # not evidence, but account still needs to know a change was asked for, and where
+                f.setdefault("recommendation", recs[0])
+                if len(uniq) == 1:
+                    loc, a1, b1 = next(iter(uniq))
+                    rel = resolve(loc, snap_rels)
+                    if rel:
+                        f.setdefault("file", rel)
+                        f.setdefault("span", [a1, b1] if a1 else None)
         out.append(f)
     return out
 
@@ -455,6 +465,10 @@ def fill(a):
             if not us:
                 notes.append(f"{it.get('id')}: no fragments at {it['file']} {it.get('lines', '')}")
         us = [by_id[x] for x in it.get("units", []) if x in by_id]
+        if it.get("action") == "지움" and us and not it.get("whole") and (it.get("filled") in (None, "flips")):
+            # deleting a line that holds a ban / limit / «all» is shown and approved on its own (whole-file deletes are not)
+            it["dropped_flips"] = sorted(set().union(*(flips(common.norm(u["text"]), pat["flip_classes"]) for u in us)))
+            it["filled"] = "flips"
         if us and not it.get("now"):
             it["now"] = "\n".join(u["text"] for u in us)
         if it.get("action") in ("고침", "합침") and us and (not it.get("fate") or it.get("filled") == "fate"):
@@ -482,6 +496,7 @@ def fill(a):
                         best = own[0]
                     elif best is None or not terms or len(terms & content_terms(best)) < 0.5 * len(terms):
                         fate.append({"sid": snt["sid"], "dropped": True})
+                        flips_all |= flips(t, pat["flip_classes"])  # a dropped ban / limit is a meaning change too
                         continue
                     fate.append({"sid": snt["sid"], "dest_quote": best})
                     lost_all |= {x for x in terms if x not in best}
@@ -528,7 +543,7 @@ def ids_of(spec, known):
     return out
 
 
-def reply_in_transcripts(reply, harness_path):
+def reply_in_transcripts(reply, harness_path, used=None):
     import messages  # same folder
     loc = common.harness(harness_path)
     rows, stats = [], {"lines": 0, "bad_json": 0, "other": 0, "unknown": __import__("collections").Counter(),
@@ -538,7 +553,8 @@ def reply_in_transcripts(reply, harness_path):
             messages.PARSERS[loc["transcript_format"]](f, loc, rows, stats)
         except messages.Stop:
             continue
-    for r in rows:
+    used = set(used or ())
+    for r in sorted(rows, key=lambda r: r.get("ts", ""), reverse=True):  # the newest message with these words
         # "auto" = a non-interactive run (claude -p): the person running it typed that turn
         if r["kind"] in ("human", "auto") and r["text"].strip() == reply.strip():
             return r
@@ -586,22 +602,29 @@ def approve(a):
     if missing:
         print(f"ambiguous reply: no decision for {missing} (additions and negation/scope changes are never covered by «전부 승인»)")
         return 5
+    items_sha = common.sha256_file(a.items)
+    ok_p = os.path.join(a.run, "check.ok")
+    if not os.path.exists(ok_p) or json.load(open(ok_p)).get("items_sha256") != items_sha:
+        print("refused: the checks have not passed for these exact items (RUN/check.ok) — run the checks, show that proposal, then ask")
+        return 5
     src = reply_in_transcripts(reply, a.harness) if a.harness else None
-    prev_p = os.path.join(a.run, "approvals.json")
-    prev = json.load(open(prev_p)) if os.path.exists(prev_p) else None
-    if prev and prev.get("items_sha256") != common.sha256_file(a.items):
-        same = (src and prev.get("reply_message") == src["id"]) or prev.get("reply_sha256") == common.sha256_bytes(reply.encode())
-        if same:  # an answer approves the items it saw; changed items need a new answer
-            print("refused: the items changed after this answer approved them — show what changed and ask again "
-                  "(the same answer cannot approve different items)")
-            return 5
+    answer = (src["id"] if src else None) or "text:" + common.sha256_bytes(reply.strip().encode())
+    log_p = os.path.join(a.run, "approvals-log.jsonl")
+    log = jl(log_p)
+    if any(e["answer"] == answer and e["items_sha256"] != items_sha for e in log):
+        # an answer approves the items it was given to; changed items need a new answer (a new message, even with the same words)
+        print("refused: this answer already approved other items — show what changed and ask again "
+              "(the same answer cannot approve different items)")
+        return 5
     st = common.load_state(a.run)
-    out = {"items_sha256": common.sha256_file(a.items), "status": status, "reply_sha256": common.sha256_bytes(reply.encode()),
+    out = {"items_sha256": items_sha, "status": status, "reply_sha256": common.sha256_bytes(reply.encode()), "answer": answer,
            "reply_message": src["id"] if src else None, "reply_checked": bool(src), "scope_at_approval": st.get("scope")}
     if a.harness and not src:
         print("the reply text is not a human message in the transcripts — not recorded")
         return 5
     json.dump(out, open(os.path.join(a.run, "approvals.json"), "w"), ensure_ascii=False, indent=1)
+    with open(log_p, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"answer": answer, "items_sha256": items_sha}) + "\n")
     print(f"approved {sum(v == 'approve' for v in status.values())}, held {sum(v == 'hold' for v in status.values())}, "
           f"rejected {sum(v == 'reject' for v in status.values())}; scope={st.get('scope')}"
           + ("" if st.get("may_apply") else " — partial: nothing will be applied"))
@@ -621,7 +644,10 @@ def flips(s, classes):
     out = set()
     for name, words in classes.items():
         for w in words:
-            hit = re.search(r"(?<![A-Za-z])" + re.escape(w) + r"(?![A-Za-z])", s, re.I) if re.match(r"[A-Za-z]", w) else w in s
+            if w.startswith("re:"):  # a pattern, for forms a plain word cannot tell apart («하지 마라» vs «만든다»)
+                hit = re.search(w[3:], s)
+            else:
+                hit = re.search(r"(?<![A-Za-z])" + re.escape(w) + r"(?![A-Za-z])", s, re.I) if re.match(r"[A-Za-z]", w) else w in s
             if hit:
                 out.add(name)
                 break
@@ -679,6 +705,10 @@ def coverage(a):
                     problems.append(f"no fate  {it['id']}: sentence «{s['text'][:50]}» has no dest_quote or dropped")
                     continue
                 if f.get("dropped"):
+                    lost_m = flips(s["text"], pat["flip_classes"]) - set(it.get("dropped_flips", []))
+                    if lost_m and it.get("kind") != "index-repair":  # index lines of gone files: index-fix marks its own
+                        problems.append(f"dropped  {it['id']}: «{s['text'][:40]}» carries {sorted(lost_m)} — list it in dropped_flips "
+                                        f"(approved on its own) or keep the sentence")
                     continue
                 q = f.get("dest_quote", "")
                 sent = sentence_of(dest, q) if q else None
@@ -1011,6 +1041,7 @@ def account(a):
         return sorted({i for f, s, e, i in by_place if f == file and (a1 is None or (s <= (b1 or a1) and e >= a1))})
     def items_in_basename(name):
         return sorted({i for f, s, e, i in by_place if os.path.basename(f) == name})
+    whole_ids = {it["id"] for it in items if it.get("whole") or (it.get("file") and not it.get("lines") and it.get("action") in ("지움", "옮김", "합침"))}
     np_find = {x["finding"]: x for x in notp if x.get("finding")}
     np_file = {x["file"]: x for x in notp if x.get("file")}
     np_lint = [(x["lint"], x) for x in notp if x.get("lint")]
@@ -1035,10 +1066,15 @@ def account(a):
         return " · ".join(parts)
 
     for f in jl(os.path.join(a.run, "audit", "findings.jsonl")):
-        if f.get("section_kind") != "finding" or not in_scope(f["unit"]):
+        if not in_scope(f["unit"]):
             continue
+        summary = f.get("section_kind") != "finding"
+        if summary and (f.get("recommendation") not in ("지움", "고침", "옮김", "합침") or not LOC.search(f.get("claim", ""))):
+            continue  # summary prose with no change asked for at a named file (its rows are findings elsewhere)
         what = re.sub(r"\s+", " ", f["claim"])[:110]
-        ids = ev_ref.get(f["finding"], []) + (items_at(f["file"], *(f.get("span") or [None, None])) if f.get("atomic") else [])
+        # by place only when the finding names a line; a whole-file finding needs an item that cites it
+        placed = (f.get("atomic") or summary) and f.get("span")
+        ids = ev_ref.get(f["finding"], []) + (items_at(f["file"], *f["span"]) if placed else [])
         ids = sorted(set(ids))
         if ids:
             fate = fate_of(ids)
@@ -1049,7 +1085,7 @@ def account(a):
             fate = "제안 안 함 — 공식 점검이 «그대로»(알림만) 권고"
         else:
             fate, missing = "**빠짐**", missing + 1
-        rows.append((f["finding"], "공식 점검" if f.get("atomic") else "공식 점검(위치 여럿)", what, fate))
+        rows.append((f["finding"], "공식 점검(요약 절)" if summary else ("공식 점검" if f.get("atomic") else "공식 점검(위치 여럿)"), what, fate))
     for done in sorted(glob.glob(os.path.join(a.run, "audit", "*.done"))):
         name = os.path.basename(done)[:-5]
         try:
@@ -1058,18 +1094,42 @@ def account(a):
             continue
         if prod != "rubric-model" or not in_scope(name) or not common.runner_ok(done)[0]:
             continue
-        for r in rubric_rows(done[:-5] + ".out"):
-            if r["verdict"] in ("그대로", "판정"):
+        import draft as _draft
+        al_p = os.path.join(a.run, "aliases.json")
+        aliases = json.load(open(al_p)) if os.path.exists(al_p) else {}
+        snap_rels = set(json.load(open(os.path.join(a.run, "snap.json")))) if os.path.exists(os.path.join(a.run, "snap.json")) else set()
+        needs_body = []
+        for r in _draft.gap_rows(done[:-5] + ".out", aliases):
+            if r["verdict"] == "판정" or (r["verdict"] == "그대로" and not re.search(r"본문\s*(이\s*)?(필요|확인)", r.get("raw", ""))):
                 continue
-            ids = items_in_basename(r["file"])
+            if r["verdict"] == "그대로":  # the check saw only the head and could not judge: listed, and reported as unread
+                needs_body.append(r["file"])
+                rows.append((f"{name}:{r['file']}", "기준표 «판정 못 함»", r.get("raw", "")[:110],
+                             "판정 못 함 — 본문을 넘기지 않았다(앞부분만). 보고의 «안 읽은 것»에 들어간다"))
+                continue
+            if r["file"] in snap_rels:
+                f_ = r["file"]
+            else:  # a shortened path: only when exactly one file of the copy ends with it
+                tail = [x for x in snap_rels if x.endswith("/" + r["file"])]
+                f_ = tail[0] if len(tail) == 1 else None
+            r["file"] = f_ or r["file"]
+            r["row"] = r.get("raw", "")
+            # the exact file (and line): a row about one repo's CLAUDE.md is not handled by another file of that name
+            ids = (items_at(f_, r["line"], r["line"]) if r["line"] else items_at(f_)) if f_ else []
+            ids = sorted(set(ids) | {i for f2, s2, e2, i in by_place if f_ and f2 == f_ and i in whole_ids})
             if ids:
                 fate = fate_of(ids)
-            elif r["file"] in np_file:
-                fate, miss = not_proposed(np_file[r["file"]], "file", f"{name}:{r['file']}")
+            elif r["file"] in np_file or os.path.basename(r["file"]) in np_file:
+                fate, miss = not_proposed(np_file.get(r["file"]) or np_file[os.path.basename(r["file"])], "file", f"{name}:{r['file']}")
                 missing += miss
             else:
                 fate, missing = "**빠짐**", missing + 1
             rows.append((f"{name}:{r['file']}", f"기준표 «{r['verdict']}»", r["row"][:110], fate))
+            continue
+        if needs_body:
+            st = common.load_state(a.run)
+            st.setdefault("unread", {})["needs_body"] = sorted(set(needs_body))
+            common.save_state(a.run, st)
     lp = os.path.join(a.run, "lint-before.json")
     if os.path.exists(lp) and a.scope != "reaudit":
         lint = json.load(open(lp))

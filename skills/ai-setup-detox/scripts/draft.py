@@ -17,10 +17,11 @@
   index-apply --run RUN --answers F.json     {"<target file>": "new description", …} into the draft index; an answer
            that is the start of the old text, loses a ban / limit / «all», or passes its cap is refused and the line
            stays as it was (listed in RUN/index-refused.json)
-  apply    --run RUN [--items RUN/items.jsonl] [--edits RUN/items-edits.jsonl]
+  apply    --run RUN [--items RUN/items.jsonl] [--edits RUN/items-edits.jsonl] [--approvals A.json --out DIR]
            merge your edits first (lines {"id": "S012", "new": "…"} · {"id": "S013", "drop": true} · a whole new item),
-           then rebuild RUN/draft from RUN/snap: every item with what it needs is applied; the memory index keeps your
-           rewrite (if any) minus lines whose file is gone. Never writes outside RUN/draft.
+           then rebuild RUN/draft from RUN/snap: every item with what it needs is applied; the memory index is the frozen
+           one plus the checked rewrites saved by index-apply, minus lines whose file is gone. With --approvals, only the
+           approved items, into --out (what apply writes to the live files). Never writes outside the run folder.
 """
 import argparse
 import json
@@ -64,7 +65,7 @@ def gap_rows(path, aliases):
         line = cells[idx["줄"]] if idx.get("줄") is not None else ""
         m = re.match(r"(\d+)", line)
         verdict = re.match(r"(지움|고침|옮김|합침|그대로)", cells[idx["판정"]])
-        rows.append({"file": f, "line": int(m.group(1)) if m else None, "verdict": verdict.group(1) if verdict else cells[idx["판정"]],
+        rows.append({"file": f, "line": int(m.group(1)) if m else None, "verdict": verdict.group(1) if verdict else cells[idx["판정"]], "raw": ln.strip()[:240],
                      "kind": cells[idx["종류"]] if idx.get("종류") is not None else "", "reason": cells[idx["이유"]] if idx.get("이유") is not None else ""})
     return rows
 
@@ -281,8 +282,12 @@ def skeleton(a):
     return 0
 
 
+DERIVED = ("units", "now", "fate", "dropped_terms", "dropped_flips", "filled", "whole")
+
+
 def merge_edits(items, edits):
-    """{"id", "drop": true} removes · {"id", fields…} updates that item · an id not there yet is a new item."""
+    """{"id", "drop": true} removes · {"id", fields…} updates that item · an id not there yet is a new item.
+    An edit that moves the place («file» / «lines») clears the cells derived from the old place, so fill redoes them."""
     by = {it["id"]: it for it in items}
     order = [it["id"] for it in items]
     for e in edits:
@@ -290,6 +295,12 @@ def merge_edits(items, edits):
         if e.get("drop"):
             by.pop(i, None)
         elif i in by:
+            if "lines" in e or "file" in e:
+                for k in DERIVED:
+                    if k not in e:
+                        by[i].pop(k, None)
+            if e.get("new") is not None and "fate" not in e and by[i].get("filled") != "fate":
+                by[i].pop("fate", None)  # a new text needs a new fate (fill-owned ones are redone anyway)
             by[i].update({k: v for k, v in e.items() if k != "id"})
             if e.get("new") or e.get("dest") or e.get("action") in ("지움", "그대로"):
                 by[i].pop("needs", None)
@@ -299,23 +310,13 @@ def merge_edits(items, edits):
     return [by[i] for i in order if i in by]
 
 
-def apply(a):
-    run = a.run
-    items_p = a.items or os.path.join(run, "items.jsonl")
-    edits_p = a.edits or os.path.join(run, "items-edits.jsonl")
-    items = jl(items_p)
-    if os.path.exists(edits_p):
-        items = merge_edits(items, jl(edits_p))
-        os.replace(edits_p, edits_p + ".merged")
-    snap, draft = os.path.join(run, "snap"), os.path.join(run, "draft")
-    keep_index = {}
-    if os.path.isdir(draft):  # your index rewrite survives the rebuild
-        for rel in ledger.index_files(snap):
-            p = os.path.join(draft, rel)
-            if os.path.exists(p) and common.sha256_file(p) != common.sha256_file(os.path.join(snap, rel)):
-                keep_index[rel] = open(p, encoding="utf-8").read()
-        shutil.rmtree(draft)
-    shutil.copytree(snap, draft)
+def build(run, items, target):
+    """Rebuild TARGET from RUN/snap with ITEMS. Built aside and swapped in, so a failure leaves the old tree whole."""
+    snap = os.path.join(run, "snap")
+    tmp = target.rstrip("/") + ".building"
+    if os.path.exists(tmp):
+        shutil.rmtree(tmp)
+    shutil.copytree(snap, tmp)
     units = {}
     for u in jl(os.path.join(run, "units-src.jsonl")):
         units.setdefault(u["file"], []).append(u)
@@ -345,33 +346,64 @@ def apply(a):
             body = it.get("new") or "\n".join(u["text"] for u in us)
             appends.setdefault(it["dest"], []).append(body)
     for rel in gone:
-        p = os.path.join(draft, rel)
+        p = os.path.join(tmp, rel)
         if os.path.exists(p):
             os.remove(p)
     for rel, es in edits.items():
-        p = os.path.join(draft, rel)
+        p = os.path.join(tmp, rel)
         if rel in gone or not os.path.exists(p):
             continue
         lines = open(p, encoding="utf-8").read().split("\n")
         for s, e, new in sorted(set(es), key=lambda x: -x[0]):
             lines[s - 1:e] = new.split("\n") if new is not None else []
-        txt = "\n".join(lines)
-        open(p, "w", encoding="utf-8").write(re.sub(r"\n{3,}", "\n\n", txt))
+        open(p, "w", encoding="utf-8").write(re.sub(r"\n{3,}", "\n\n", "\n".join(lines)))
     for rel, bodies in appends.items():
-        p = os.path.join(draft, rel)
+        p = os.path.join(tmp, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
         txt = open(p, encoding="utf-8").read() if os.path.exists(p) else ""
         open(p, "w", encoding="utf-8").write(txt.rstrip("\n") + "\n\n" + "\n".join(bodies) + "\n")
     names = {os.path.basename(r) for r in gone}
-    for rel in ledger.index_files(snap):
-        p = os.path.join(draft, rel)
-        txt = keep_index.get(rel) or open(p, encoding="utf-8").read()
+    rw_p = os.path.join(run, "index-rewrites.json")
+    rewrites = json.load(open(rw_p, encoding="utf-8")) if os.path.exists(rw_p) else {}
+    for rel in ledger.index_files(snap):  # the index: the frozen one + your checked rewrites − lines whose file is gone
+        p = os.path.join(tmp, rel)
         d = os.path.dirname(p)
-        out = [ln for ln in txt.split("\n") if not ((m := ledger.INDEX_LINE.match(ln)) and
-                                                     (os.path.basename(m.group(1)) in names or not os.path.exists(os.path.join(d, m.group(1)))))]
+        repl = rewrites.get(rel, {})
+        out = []
+        for e in open(p, encoding="utf-8").read().split("\n"):
+            m = ledger.INDEX_LINE.match(e)
+            if m and (os.path.basename(m.group(1)) in names or not os.path.exists(os.path.join(d, m.group(1)))):
+                continue
+            if m and m.group(2) and m.group(1) in repl:
+                e = e[: e.rfind(m.group(2))] + repl[m.group(1)]
+            out.append(e)
         open(p, "w", encoding="utf-8").write("\n".join(out))
-    with open(items_p, "w", encoding="utf-8") as fh:
+    if os.path.exists(target):
+        shutil.rmtree(target)
+    os.replace(tmp, target)
+    return gone, edits, appends, skipped
+
+
+def apply(a):
+    run = a.run
+    items_p = a.items or os.path.join(run, "items.jsonl")
+    edits_p = a.edits or os.path.join(run, "items-edits.jsonl")
+    items = jl(items_p)
+    if a.approvals:  # the tree to write to the live files: approved items only, items.jsonl untouched
+        status = json.load(open(a.approvals, encoding="utf-8"))["status"]
+        chosen = [it for it in items if status.get(it.get("id")) == "approve"]
+        gone, edits, appends, skipped = build(run, chosen, a.out or os.path.join(run, "draft-approved"))
+        print(f"approved-only tree: {len(chosen)} of {len(items)} items, {len(gone)} files removed, {len(edits)} files edited")
+        return 0
+    if os.path.exists(edits_p):
+        items = merge_edits(items, jl(edits_p))
+    gone, edits, appends, skipped = build(run, items, a.out or os.path.join(run, "draft"))
+    with open(items_p + ".tmp", "w", encoding="utf-8") as fh:
         for it in items:
             fh.write(json.dumps(it, ensure_ascii=False) + "\n")
+    os.replace(items_p + ".tmp", items_p)
+    if os.path.exists(edits_p):  # only now that the items and the draft are written
+        os.replace(edits_p, edits_p + ".merged")
     print(f"draft rebuilt: {len(items)} items, {len(gone)} files removed, {len(edits)} files edited, {len(appends)} destinations"
           + (f"; skipped {len(skipped)} (" + ", ".join(skipped[:8]) + (" …" if len(skipped) > 8 else "") + ")" if skipped else ""))
     return 0
@@ -451,6 +483,11 @@ def index_apply(a):
             refused.append({"target": x["target"], "now": x["now"], "answer": now, "why": "; ".join(why)})
             continue
         files.setdefault(x["file"], {})[x["target"]] = now
+    rw_p = os.path.join(run, "index-rewrites.json")
+    saved = json.load(open(rw_p, encoding="utf-8")) if os.path.exists(rw_p) else {}
+    for rel, repl in files.items():
+        saved.setdefault(rel, {}).update(repl)
+    json.dump(saved, open(rw_p, "w", encoding="utf-8"), ensure_ascii=False, indent=1)  # rebuilds keep only these
     for rel, repl in files.items():
         p = os.path.join(run, "draft", rel)
         lines = open(p, encoding="utf-8").read().split("\n")
@@ -471,6 +508,7 @@ def main():
     s = p.add_subparsers(dest="cmd", required=True)
     k = s.add_parser("skeleton"); k.add_argument("--run", required=True); k.add_argument("--out")
     x = s.add_parser("apply"); x.add_argument("--run", required=True); x.add_argument("--items"); x.add_argument("--edits")
+    x.add_argument("--approvals", help="build only the approved items (into --out, default RUN/draft-approved)"); x.add_argument("--out")
     ix = s.add_parser("index-sheet"); ix.add_argument("--run", required=True); ix.add_argument("--limits"); ix.add_argument("--target", type=float, default=0.8)
     ia = s.add_parser("index-apply"); ia.add_argument("--run", required=True); ia.add_argument("--answers", required=True)
     a = p.parse_args()

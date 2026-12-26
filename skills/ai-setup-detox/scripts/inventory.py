@@ -168,7 +168,8 @@ def scan(a):
     roots_data = jload(os.path.join(a.run, "roots.json"), {"candidates": []})
     checkouts = [c["path"] for c in roots_data["candidates"] if c["decision"] == "included" and c["exists"]]
     allowed = [croot] + checkouts
-    items, seen_real = [], {}
+    copy_mode = bool(roots_data.get("copy_mode"))
+    items, seen_real, not_followed = [], {}, []
 
     def add(path, base, prefix, kind, owner, loaded):
         rel = prefix + os.path.relpath(path, base)
@@ -185,6 +186,12 @@ def scan(a):
         add(path, base, prefix, kind, owner, "always")
         for imp in imports(path):
             target = common.expand(imp) if imp.startswith("~") else os.path.normpath(os.path.join(os.path.dirname(path), imp))
+            real_root = os.path.realpath(croot)
+            if copy_mode and not os.path.realpath(target).startswith(real_root + os.sep):
+                # copy mode: the copy is the whole world — never open a file outside it (it may be the real settings)
+                not_followed.append({"kind": "import", "detail": f"{prefix}{os.path.relpath(path, base)}: @{imp} points outside the copy — "
+                                                                  "not followed (copy mode); copy that file into the copy to include it"})
+                continue
             b = croot if target.startswith(croot) else os.path.dirname(target)
             add(target, b, prefix if b == base else "imported/", "import", "user", "always")
 
@@ -214,9 +221,9 @@ def scan(a):
             p = os.path.join(base, s)
             if os.path.lexists(p):
                 add(p, base, "config/" if base == croot else f"repo/{encode(base)}/", "settings", "user", "always")
-    jsave(os.path.join(a.run, "inventory.json"), {"config_root": croot, "checkouts": checkouts, "items": items})
+    jsave(os.path.join(a.run, "inventory.json"), {"config_root": croot, "checkouts": checkouts, "items": items, "copy_mode": copy_mode})
     gaps = [{"kind": "unreadable", "detail": f"{it['rel']}: {it['why']}"} for it in items
-            if not it["readable"] and not it["sensitive"] and it["kind"] not in ("settings", "installed-skill")]
+            if not it["readable"] and not it["sensitive"] and it["kind"] not in ("settings", "installed-skill")] + not_followed
     st = common.set_gaps(a.run, "scan", gaps)
     by = {}
     for it in items:
@@ -234,13 +241,15 @@ def redact(s, shapes):
     return s
 
 
-def static_text(cmd, pats):
+def static_text(cmd, pats, inside=None):
     m = re.fullmatch(r"\s*(?:echo|printf)\s+(['\"])(.*)\1\s*", cmd, re.S)
     if m:
         return m.group(2)
     m = re.fullmatch(r"\s*cat\s+(['\"]?)([^\s'\";|&]+)\1\s*", cmd)
     if m:
         p = common.expand(m.group(2))
+        if inside and not os.path.realpath(p).startswith(os.path.realpath(inside) + os.sep):
+            return None  # copy mode: a hook's file outside the copy is not read (reported as a hook not seen)
         if os.path.isfile(p) and not sensitive(os.path.basename(p), pats):
             return open(p, encoding="utf-8", errors="replace").read()
     return None
@@ -268,7 +277,7 @@ def hooks(a):
             for g in groups or []:
                 for hk in g.get("hooks", []):
                     cmd = hk.get("command", "")
-                    text = static_text(cmd, pats)
+                    text = static_text(cmd, pats, inv["config_root"] if inv.get("copy_mode") else None)
                     seen = [o for o in observed if o.get("event") == event]
                     out.append({"source": src, "event": event, "matcher": g.get("matcher", ""), "command": redact(cmd, shapes),
                                 "status": "static" if text is not None else ("observed" if seen else "unseen"),

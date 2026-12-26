@@ -33,7 +33,7 @@
 
 ## 메모리 목차
 
-목차(`MEMORY.md`)의 고친 판은 다시 지어도 남는다. 지운 파일의 줄은 스크립트가 뺀다. 한도의 80%를 넘으면 `steps.py index`(작업표 `RUN/index-sheet.json` → 실행자 한 번 → `draft.py index-apply`가 뜻 대조)를 쓴다. 거부된 줄(`RUN/index-refused.json`)만 손으로 고친다. 설명은 뜻 전체를 한 문장으로 — 앞부분만 남기거나 «하지 마라»를 빼면 거부된다.
+목차(`MEMORY.md`)의 고친 판은 다시 지어도 남는다. 지운 파일의 줄은 스크립트가 뺀다. 한도의 80%를 넘으면 `steps.py index`(작업표 `RUN/index-sheet.json` → 실행자 한 번 → `draft.py index-apply`가 뜻 대조)를 쓴다. 거부된 줄(`RUN/index-refused.json`)은 답 파일로 `draft.py index-apply --answers`에 다시 넘긴다. 초안 목차를 직접 고치면 다시 지을 때 사라진다(다시 짓기는 `index-apply`가 저장한 답만 남긴다). 설명은 뜻 전체를 한 문장으로 — 앞부분만 남기거나 «하지 마라»를 빼면 거부된다.
 
 ## 공식 점검이 «둡니다»라고 한 지적
 

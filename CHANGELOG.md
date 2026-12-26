@@ -27,6 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   («둡니다», «not applied») can be marked keep; `deviation` also clears a cited finding that was not followed; `fill`
   follows a changed «new»; index lines that must shrink go to one rewrite runner through a worksheet and a checked apply;
   `clean` also removes the runners' transcript folders.
+  After an independent review (not yet re-evaluated): approve and apply require the checks to have passed for those
+  exact items; an answer once used cannot approve other items, and a new message with the same words is a new answer;
+  apply writes an approved-only rebuild (so «보류» works), rolls back on any error or interrupt, refuses a changed file
+  it would delete, and records what it wrote so restore reverts only those, previewing first and never overwriting
+  later edits; a dropped ban sentence and a deleted ban line need their own approval, and «~하지 마라»·«avoid» count as
+  negation; copy mode never follows an import outside the copy; account lists summary-section and whole-file findings
+  and matches gap rows by full path; rebuilds keep only checked index rewrites, keep edits when they fail, and follow
+  a moved «lines».
 
 ### Changed
 

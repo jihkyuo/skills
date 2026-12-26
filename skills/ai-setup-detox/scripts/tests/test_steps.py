@@ -78,7 +78,7 @@ class Steps(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(r, "mirror", "runs", "awards.meta.json")), "the plan launches nothing")
         import re as _re
         tr = os.path.join(d, "projects", _re.sub(r"[/.]", "-", os.path.join(r, "mirror")))
-        other = os.path.join(d, "projects", "-somewhere-else")
+        other = os.path.join(d, "projects", _re.sub(r"[/.]", "-", r) + "-tests")  # same start, another project
         write(os.path.join(tr, "s.jsonl"), "{}\n")
         write(os.path.join(other, "s.jsonl"), "{}\n")
         code, out = run("steps.py", "clean", "--run", r)

@@ -215,7 +215,7 @@ $S audit --run $RUN --budget <USD>                                    # 실행�
 $S wait --run $RUN                                                    # audit·reaudit·mirror가 exit 3이면
 $S draft --run $RUN                                                   # 3단계: 뼈대·네 고침·초안 다시 짓기·목차 수리·검사 (통과할 때까지)
 $S index --run $RUN                                                   # 목차가 80%를 넘을 때: 작업표 → 실행자 1번(+1) → 뜻 대조해 반영
-python3 $SK/scripts/ledger.py approve --run $RUN --items $RUN/items.jsonl --reply-file $RUN/reply-2.txt --harness $H
+python3 $SK/scripts/ledger.py approve --run $RUN --items $RUN/items.jsonl --reply-file $RUN/reply-2.txt --harness $H   # RUN/check.ok가 그 항목이어야 함
 $S apply --run $RUN                                                   # 백업·적용·기계 검사·재점검(바뀐 것만, 실행자 1개)
 $S mirror --run $RUN                                                  # 거울: 관문 ①-가에서 «예»일 때만
 $S cost --run $RUN                                                    # 실행자별 캐시 쓰기 5분/1시간·읽기·출력

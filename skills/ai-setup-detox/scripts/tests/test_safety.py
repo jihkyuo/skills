@@ -10,6 +10,11 @@ from tests.helpers import harness, limits, run, tmpdir, transcript, user, write 
 MEM = "projects/-tmp-x/memory"
 
 
+def common_sha(p):
+    import hashlib
+    return hashlib.sha256(open(p, "rb").read()).hexdigest()
+
+
 class Env(unittest.TestCase):
     def setUp(self):
         self.d = tmpdir()
@@ -44,6 +49,17 @@ class Env(unittest.TestCase):
     def state(self):
         return json.load(open(os.path.join(self.run_dir, "state.json")))
 
+    def items(self, items):
+        p = os.path.join(self.run_dir, "items.jsonl")
+        write(p, "".join(json.dumps(i, ensure_ascii=False) + "\n" for i in items))
+        return p
+
+    def passed(self, p):
+        """What a passing check leaves behind: these exact items passed (approve and apply read it)."""
+        import hashlib
+        write(os.path.join(self.run_dir, "check.ok"), json.dumps({"items_sha256": hashlib.sha256(open(p, "rb").read()).hexdigest()}))
+        return p
+
 
 class Inventory(Env):
     def test_secret_and_link_to_secret_never_copied(self):
@@ -55,6 +71,26 @@ class Inventory(Env):
         for dp, _, fs in os.walk(self.run_dir):
             for f in fs:
                 self.assertNotIn("TOKEN=abc", open(os.path.join(dp, f), errors="ignore").read(), f)
+
+    def test_copy_mode_never_reads_outside_the_copy(self):
+        """Review #6: in copy mode «@~/.claude/CLAUDE.md» was followed into the real settings and copied into snap."""
+        import subprocess
+        home = os.path.join(self.d, "home")
+        write(os.path.join(home, ".claude", "CLAUDE.md"), "REAL SETTINGS\n")
+        copy = os.path.join(self.d, "copy")
+        write(os.path.join(copy, "CLAUDE.md"), "@~/.claude/CLAUDE.md\n@../outside.md\n- copy rule\n")
+        write(os.path.join(self.d, "outside.md"), "OUTSIDE\n")
+        r = os.path.join(self.d, "run2")
+        write(os.path.join(r, "roots.json"), json.dumps({"copy_mode": True, "candidates": []}))
+        h = harness(self.d, os.path.join(self.d, "none", "*.jsonl"), copy)
+        p_ = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "inventory.py"),
+                             "scan", "--harness", h, "--run", r, "--root", copy], capture_output=True, text=True, env=dict(os.environ, HOME=home))
+        inv = json.load(open(os.path.join(r, "inventory.json")))
+        paths = [it["path"] for it in inv["items"]]
+        self.assertFalse(any(x.startswith(home) or x.endswith("outside.md") for x in paths), paths)
+        st = json.load(open(os.path.join(r, "state.json")))
+        self.assertEqual(st["scope"], "partial", "an import that cannot be followed is a gap")
+        self.assertTrue(any("outside the copy" in g["detail"] for g in st["gaps"]), st["gaps"])
 
     def test_copy_mode_is_full(self):
         self.assertEqual(self.state()["scope"], "full")
@@ -111,11 +147,6 @@ class Ledger(Env):
         json.dump({"producer": producer, "exit": 0, "inputs": {r: m["sha256"] for r, m in snap.items()},
                    "out_sha256": hashlib.sha256(open(os.path.join(a, name + ".out"), "rb").read()).hexdigest()},
                   open(os.path.join(a, name + ".done"), "w"))
-
-    def items(self, items):
-        p = os.path.join(self.run_dir, "items.jsonl")
-        write(p, "".join(json.dumps(i, ensure_ascii=False) + "\n" for i in items))
-        return p
 
     def check(self, items):
         return run("ledger.py", "check", "--run", self.run_dir, "--items", self.items(items))
@@ -233,6 +264,38 @@ class Ledger(Env):
         self.assertEqual(code, 0, out)
         self.assertIn("[outside: repo:frontend]", open(os.path.join(self.d, "acc.md")).read())
 
+    def test_account_drops_nothing_silently(self):
+        """Review #8: findings under a «요약 및 권고» heading vanished; gap rows matched by file name only; a finding
+        without a line counted as handled by any item in the same file."""
+        write(os.path.join(self.run_dir, "aliases.json"), json.dumps({"M1/": "config/" + MEM + "/"}))
+        self.audit("U1", "official-tool", "## 요약 및 권고\n\n- `config/CLAUDE.md:4` «설명은 쉽게 한다»가 중복 — remove\n\n"
+                   "## 발견\n\n| # | 위치 | 원문 | 권고 |\n|---|---|---|---|\n| 1 | `config/CLAUDE.md` | 파일 전체가 장황하다 | rewrite |\n")
+        self.audit("U2", "rubric-model", "| 파일 | 줄 | 판정 | 종류 | 이유 |\n|---|---|---|---|---|\n"
+                   "| repo/-w-app/CLAUDE.md | 4 | 고침 | 충돌 | 반대 |\n| M1/go.md | 5 | 고침 | 충돌 | 반대 |\n"
+                   "| M1/go.md | 3 | 그대로 | 전역 승격 | 본문 필요 |\n")
+        self.ok("ledger.py", "findings", "--run", self.run_dir)
+        u = self.uid("CLAUDE.md", "불확실하면")
+        items = self.items([{"id": "P1", "action": "지움", "units": [u["uid"]], "now": "불확실하면 묻는다", "effect": "e",
+                             "evidence": [{"type": "ai-judgment", "note": "n"}]}])
+        code, out = run("ledger.py", "account", "--run", self.run_dir, "--items", items, "--out", os.path.join(self.d, "acc.md"))
+        acc = open(os.path.join(self.d, "acc.md")).read()
+        self.assertEqual(code, 1, out)
+        self.assertIn("설명은 쉽게 한다", acc, "a finding in a summary section is listed and needs a fate")
+        write(os.path.join(self.run_dir, "snap", "repo", "-w-app", "CLAUDE.md"), "# app\n\n- a\n- b\n")
+        snap = json.load(open(os.path.join(self.run_dir, "snap.json")))
+        snap["repo/-w-app/CLAUDE.md"] = {"sha256": "x", "live": "/nowhere", "editable": True, "owner": "user", "kind": "project"}
+        json.dump(snap, open(os.path.join(self.run_dir, "snap.json"), "w"))
+        self.audit("U1", "official-tool", "## 요약 및 권고\n\n- **CLAUDE.md:4** «설명은 쉽게 한다»가 중복 — 지움\n")
+        self.ok("ledger.py", "findings", "--run", self.run_dir)
+        run("ledger.py", "account", "--run", self.run_dir, "--items", items, "--out", os.path.join(self.d, "acc2.md"))
+        self.assertRegex(open(os.path.join(self.d, "acc2.md")).read(), r"설명은 쉽게 한다[^\n]*빠짐",
+                         "even when «CLAUDE.md» could be two files, the summary finding is listed")
+        self.assertRegex(acc, r"파일 전체가 장황하다[^\n]*빠짐", "a finding without a line is not handled by an unrelated item in that file")
+        self.assertRegex(acc, r"repo/-w-app/CLAUDE.md[^\n]*빠짐", "a gap row on another repo's CLAUDE.md is not handled by config/CLAUDE.md")
+        self.assertRegex(acc, r"M1/go.md / 5[^\n]*빠짐", "a gap row needs an item at its file (and line)")
+        self.assertRegex(acc, r"판정 못 함[^\n]*본문 필요[^\n]*안 읽은 것", "«본문 필요» is listed as not judged, not dropped")
+        self.assertIn("config/" + MEM + "/go.md", self.state()["unread"]["needs_body"])
+
     def test_keep_said_in_other_words(self):
         """Seen in the 7th run: «… 둡니다» / «… 적용하지 않았습니다» bullets without a place could get no fate at all."""
         self.audit("U1", "official-tool", "## 발견\n\n| # | 위치 | 원문 | 권고 |\n|---|---|---|---|\n| 1 | `CLAUDE.md:3` | «불확실하면 묻는다» | rewrite |\n\n"
@@ -304,7 +367,7 @@ class Ledger(Env):
         self.assertNotIn("held A03", out)
 
     def test_approval_grammar(self):
-        p = self.items([{"id": "P01", "action": "지움"}, {"id": "P02", "action": "고침"}, {"id": "A01", "action": "더함"}])
+        p = self.passed(self.items([{"id": "P01", "action": "지움"}, {"id": "P02", "action": "고침"}, {"id": "A01", "action": "더함"}]))
         reply = write(os.path.join(self.d, "reply.txt"), "전부 승인\n")
         code, out = run("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", reply)
         self.assertEqual(code, 5, "additions are never covered by approve-all")
@@ -315,12 +378,50 @@ class Ledger(Env):
         code, out = run("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", reply)
         self.assertEqual(code, 5)
 
+    def test_approve_needs_a_passing_check_of_these_items(self):
+        """Review #1: approve did not read check.ok, so items the user never saw passing (or held ones) could be approved."""
+        p = self.items([{"id": "P01", "action": "지움"}])
+        reply = write(os.path.join(self.d, "reply.txt"), "전부 승인\n")
+        code, out = run("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", reply)
+        self.assertEqual(code, 5, out)
+        self.assertIn("check", out)
+        self.passed(p)
+        self.items([{"id": "P01", "action": "고침"}])
+        code, out = run("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", reply)
+        self.assertEqual(code, 5, "check.ok of other items does not count: " + out)
+
+    def test_an_old_answer_never_approves_changed_items(self):
+        """Review #2: A → B → A — the first answer approved items it never saw, because only the last approval was compared."""
+        A = write(os.path.join(self.d, "A.txt"), "전부 승인\n")
+        B = write(os.path.join(self.d, "B.txt"), "승인: P1 P2\n")
+        p = self.passed(self.items([{"id": "P1", "action": "지움"}, {"id": "P2", "action": "지움"}]))
+        self.ok("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", A)
+        p = self.passed(self.items([{"id": "P1", "action": "지움"}, {"id": "P2", "action": "고침"}]))
+        self.ok("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", B)
+        p = self.passed(self.items([{"id": "P1", "action": "고침"}, {"id": "P2", "action": "고침"}]))
+        code, out = run("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", A)
+        self.assertEqual(code, 5, out)
+
+    def test_a_new_message_with_the_same_words_is_a_new_answer(self):
+        """Review #2 (other side): a fresh «전부 승인» typed after seeing the changed items must be accepted."""
+        t = os.path.join(self.d, "t2", "a.jsonl")
+        h = harness(self.d, os.path.join(self.d, "t2", "*.jsonl"), self.cfg)
+        transcript(t, [user("전부 승인", uuid="r1", ts="2026-01-02T03:04:05Z")])
+        reply = write(os.path.join(self.d, "reply.txt"), "전부 승인\n")
+        p = self.passed(self.items([{"id": "P1", "action": "지움"}]))
+        self.ok("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", reply, "--harness", h)
+        p = self.passed(self.items([{"id": "P1", "action": "고침"}]))
+        code, out = run("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", reply, "--harness", h)
+        self.assertEqual(code, 5, "the same message cannot approve the changed items: " + out)
+        transcript(t, [user("전부 승인", uuid="r1", ts="2026-01-02T03:04:05Z"), user("전부 승인", uuid="r2", ts="2026-01-02T04:00:00Z")])
+        self.ok("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", reply, "--harness", h)
+
     def test_changed_items_need_a_new_answer(self):
         """The same answer cannot approve items that changed after it (seen: items edited, then re-approved with the old reply)."""
-        p = self.items([{"id": "P01", "action": "지움"}, {"id": "P02", "action": "고침"}])
+        p = self.passed(self.items([{"id": "P01", "action": "지움"}, {"id": "P02", "action": "고침"}]))
         reply = write(os.path.join(self.d, "reply.txt"), "전부 승인\n")
         self.ok("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", reply)
-        p = self.items([{"id": "P01", "action": "지움"}, {"id": "P02", "action": "지움"}])
+        p = self.passed(self.items([{"id": "P01", "action": "지움"}, {"id": "P02", "action": "지움"}]))
         code, out = run("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", reply)
         self.assertEqual(code, 5, out)
         self.assertIn("ask again", out)
@@ -446,12 +547,54 @@ class Index(Env):
         code, out = run("ledger.py", "coverage", "--run", self.run_dir, "--items", out_p, "--before", os.path.join(self.run_dir, "snap"), "--after", draft)
         self.assertEqual(code, 0, out)
         reply = write(os.path.join(self.d, "reply.txt"), "전부 승인\n")
+        self.passed(out_p)
         code, out = run("ledger.py", "approve", "--run", self.run_dir, "--items", out_p, "--reply-file", reply)
         self.assertEqual(code, 5, "a negation/scope change is never covered by «전부 승인»")
         self.assertIn(check["id"], out)
         write(reply, f"전부 승인\n따로 승인: {check['id']}\n")
         code, out = run("ledger.py", "approve", "--run", self.run_dir, "--items", out_p, "--reply-file", reply)
         self.assertEqual(code, 0, out)
+
+    def test_meaning_classes_catch_do_not_forms(self):
+        """Review #5: «~하지 마라/마세요» and «Avoid» were not negation; «만든다» was «only», «말로» was negation."""
+        import ledger, common
+        cls = common.patterns()["flip_classes"]
+        for t in ("가정하지 마라.", "커밋하지 마세요.", "Avoid force-push.", "직접 하지 말 것", "건드리지 마십시오"):
+            self.assertIn("negation", ledger.flips(t, cls), t)
+        self.assertNotIn("only", ledger.flips("새 파일을 만든다.", cls))
+        self.assertNotIn("negation", ledger.flips("말로 설명한다.", cls))
+        self.assertNotIn("negation", ledger.flips("잘못된 줄을 고친다.", cls))
+        self.assertIn("only", ledger.flips("main에만 쓴다.", cls))
+
+    def test_dropped_negation_sentence_needs_its_own_approval(self):
+        """Review #4: «단, main에는 절대 push하지 않는다.» dropped inside a rewrite passed as «전부 승인»."""
+        snap, after = os.path.join(self.run_dir, "snap"), os.path.join(self.d, "after")
+        write(os.path.join(snap, "config", "CLAUDE.md"), "# rules\n\n- 작업은 브랜치에서 한다. 단, main에는 절대 push하지 않는다.\n- 설명은 쉽게 한다.\n")
+        self.ok("ledger.py", "units", "--root", snap, "--out", os.path.join(self.run_dir, "units-src.jsonl"))
+        os.system(f"rm -rf '{after}'; cp -R '{snap}' '{after}'")
+        write(os.path.join(after, "config", "CLAUDE.md"), "# rules\n\n- 작업은 브랜치에서 한다.\n- 설명은 쉽게 한다.\n")
+        p = self.items([{"id": "P1", "action": "고침", "file": "config/CLAUDE.md", "lines": [3, 3], "new": "- 작업은 브랜치에서 한다.",
+                         "effect": "e", "evidence": [{"type": "ai-judgment", "note": "n"}]}])
+        self.ok("ledger.py", "fill", "--run", self.run_dir, "--items", p, "--after", after)
+        it = json.loads(open(p).readline())
+        self.assertIn("negation", it.get("dropped_flips", []), "a dropped ban is a meaning change shown on its own")
+        reply = write(os.path.join(self.d, "reply.txt"), "전부 승인\n")
+        code, out = run("ledger.py", "approve", "--run", self.run_dir, "--items", self.passed(p), "--reply-file", reply)
+        self.assertEqual(code, 5, "«전부 승인» does not cover it: " + out)
+        self.assertIn("negation/scope changes", out)
+
+    def test_deleting_a_ban_line_needs_its_own_approval(self):
+        """Review #15 / task: deleting a «하지 마라» line is the biggest meaning change; whole-file deletes are not counted here."""
+        p = self.items([{"id": "P1", "action": "지움", "file": "config/CLAUDE.md", "lines": [3, 3], "effect": "e",
+                         "evidence": [{"type": "ai-judgment", "note": "n"}]}])
+        self.ok("ledger.py", "fill", "--run", self.run_dir, "--items", p, "--after", os.path.join(self.run_dir, "snap"))
+        self.assertEqual(json.loads(open(p).readline()).get("dropped_flips"), [], "«불확실하면 묻는다» has no ban")
+        write(os.path.join(self.run_dir, "snap", "config", "CLAUDE.md"), "# rules\n\n- 가정하지 마라.\n- 설명은 쉽게 한다.\n")
+        self.ok("ledger.py", "units", "--root", os.path.join(self.run_dir, "snap"), "--out", os.path.join(self.run_dir, "units-src.jsonl"))
+        p = self.items([{"id": "P1", "action": "지움", "file": "config/CLAUDE.md", "lines": [3, 3], "effect": "e",
+                         "evidence": [{"type": "ai-judgment", "note": "n"}]}])
+        self.ok("ledger.py", "fill", "--run", self.run_dir, "--items", p, "--after", os.path.join(self.run_dir, "snap"))
+        self.assertIn("negation", json.loads(open(p).readline()).get("dropped_flips", []))
 
     def test_meaning_classes_not_words(self):
         import ledger, common
@@ -489,7 +632,7 @@ class Backup(Env):
         self.ok("backup.py", "restore", "--run", self.run_dir, "--apply")
         self.assertTrue(os.path.exists(stray), "restore never deletes files outside the backup")
         self.assertTrue(os.path.exists(os.path.join(self.cfg, ".env")))
-        self.assertIn("불확실하면", open(os.path.join(self.cfg, "CLAUDE.md")).read())
+        self.assertIn("changed by someone", open(os.path.join(self.cfg, "CLAUDE.md")).read(), "nothing was applied, so nothing is reverted")
 
     def approved(self, items, draft_edit):
         import hashlib
@@ -499,7 +642,91 @@ class Backup(Env):
         p = write(os.path.join(self.run_dir, "items.jsonl"), "".join(json.dumps(i, ensure_ascii=False) + "\n" for i in items))
         write(os.path.join(self.run_dir, "approvals.json"), json.dumps({"items_sha256": hashlib.sha256(open(p, "rb").read()).hexdigest(),
               "status": {i["id"]: "approve" for i in items}}))
-        return p
+        return self.passed(p)
+
+    def apply_(self, items):
+        return run("backup.py", "apply", "--run", self.run_dir, "--items", items, "--approvals", os.path.join(self.run_dir, "approvals.json"))
+
+    def test_held_items_stay_out_and_the_rest_applies(self):
+        """Review #3: one «보류:» line made apply refuse every time (the draft still held the held item's change)."""
+        self.ok("backup.py", "snapshot", "--run", self.run_dir)
+        ev = [{"type": "ai-judgment", "note": "n"}]
+        p = self.items([{"id": "P1", "action": "지움", "file": "config/CLAUDE.md", "lines": [3, 3], "effect": "e", "evidence": ev},
+                        {"id": "P2", "action": "지움", "file": "config/CLAUDE.md", "lines": [4, 4], "effect": "e", "evidence": ev}])
+        self.ok("draft.py", "apply", "--run", self.run_dir)
+        self.ok("ledger.py", "fill", "--run", self.run_dir, "--items", p, "--after", os.path.join(self.run_dir, "draft"))
+        self.passed(p)
+        reply = write(os.path.join(self.d, "reply.txt"), "승인: P1\n보류: P2\n")
+        self.ok("ledger.py", "approve", "--run", self.run_dir, "--items", p, "--reply-file", reply)
+        out_d = os.path.join(self.run_dir, "draft-approved")
+        self.ok("draft.py", "apply", "--run", self.run_dir, "--approvals", os.path.join(self.run_dir, "approvals.json"), "--out", out_d)
+        code, out = run("backup.py", "apply", "--run", self.run_dir, "--items", p, "--approvals", os.path.join(self.run_dir, "approvals.json"),
+                        "--draft", out_d)
+        self.assertEqual(code, 0, out)
+        g = open(os.path.join(self.cfg, "CLAUDE.md")).read()
+        self.assertNotIn("불확실하면", g, "the approved item is applied")
+        self.assertIn("설명은 쉽게", g, "the held one is not")
+        self.assertEqual(common_sha(p), json.load(open(os.path.join(self.run_dir, "check.ok")))["items_sha256"], "items unchanged by the rebuild")
+
+    def test_apply_needs_a_passing_check_of_these_items(self):
+        """Review #1: nothing read check.ok — items that never passed the checks (or held ones) could be applied."""
+        self.ok("backup.py", "snapshot", "--run", self.run_dir)
+        u = self.uid("CLAUDE.md", "불확실하면")
+        items = self.approved([{"id": "P1", "action": "지움", "units": [u["uid"]]}],
+                              lambda d: write(os.path.join(d, "config", "CLAUDE.md"), "# rules\n\n- 설명은 쉽게 한다.\n"))
+        os.remove(os.path.join(self.run_dir, "check.ok"))
+        code, out = self.apply_(items)
+        self.assertEqual(code, 4, out)
+        self.assertIn("check", out)
+        self.assertIn("불확실하면", open(os.path.join(self.cfg, "CLAUDE.md")).read())
+
+    def test_restore_reverts_only_what_apply_wrote_and_only_if_unchanged(self):
+        """Review #7: restore overwrote every backed-up file that differed, including later good edits."""
+        self.ok("backup.py", "snapshot", "--run", self.run_dir)
+        u = self.uid("CLAUDE.md", "불확실하면")
+        items = self.approved([{"id": "P1", "action": "지움", "units": [u["uid"]]}],
+                              lambda d: write(os.path.join(d, "config", "CLAUDE.md"), "# rules\n\n- 설명은 쉽게 한다.\n"))
+        code, out = self.apply_(items)
+        self.assertEqual(code, 0, out)
+        later = write(os.path.join(self.cfg, MEM, "go.md"), "---\nname: go\ndescription: 계획된 단계\n---\n나중에 고친 정상 수정\n")
+        code, out = run("backup.py", "restore", "--run", self.run_dir)
+        self.assertIn("dry run", out, "without --apply it only shows what would change")
+        self.ok("backup.py", "restore", "--run", self.run_dir, "--apply")
+        self.assertIn("불확실하면", open(os.path.join(self.cfg, "CLAUDE.md")).read(), "the file apply wrote comes back")
+        self.assertIn("나중에 고친 정상 수정", open(later).read(), "a file apply never wrote is left alone")
+        write(os.path.join(self.cfg, "CLAUDE.md"), "# rules\n\n- 적용 뒤 사람이 또 고침\n")
+        code, out = self.apply_(items)
+        code, out = run("backup.py", "restore", "--run", self.run_dir, "--apply")
+        self.assertIn("not overwritten", out, "a file changed after apply is reported, not overwritten")
+        self.assertIn("적용 뒤 사람이 또 고침", open(os.path.join(self.cfg, "CLAUDE.md")).read())
+
+    def test_delete_target_changed_is_refused_before_writing(self):
+        """Review #11: a file to delete that changed since the copy was skipped silently and counted as deleted."""
+        self.ok("backup.py", "snapshot", "--run", self.run_dir)
+        ids = [u["uid"] for u in self.units if u["file"].endswith("go.md")]
+        items = self.approved([{"id": "P1", "action": "지움", "file": "config/" + MEM + "/go.md", "units": ids, "whole": True}],
+                              lambda d: os.remove(os.path.join(d, "config", MEM, "go.md")))
+        write(os.path.join(self.cfg, MEM, "go.md"), "---\nname: go\ndescription: 계획된 단계\n---\n그사이 바뀜\n")
+        code, out = self.apply_(items)
+        self.assertEqual(code, 4, out)
+        self.assertIn("changed since the frozen copy", out)
+        self.assertIn("그사이 바뀜", open(os.path.join(self.cfg, MEM, "go.md")).read())
+
+    def test_apply_rolls_back_on_any_error(self):
+        """Review #10: only RuntimeError rolled back; an OS error or Ctrl-C left half-written files."""
+        self.ok("backup.py", "snapshot", "--run", self.run_dir)
+        u = self.uid("CLAUDE.md", "불확실하면")
+        g = self.uid("go.md", "진행한다")
+        items = self.approved([{"id": "P1", "action": "지움", "units": [u["uid"]]}, {"id": "P2", "action": "지움", "units": [g["uid"]]}],
+                              lambda d: (write(os.path.join(d, "config", "CLAUDE.md"), "# rules\n\n- 설명은 쉽게 한다.\n"),
+                                         write(os.path.join(d, "config", MEM, "go.md"), "---\nname: go\ndescription: 계획된 단계\n---\n")))
+        os.chmod(os.path.join(self.cfg, MEM), 0o500)  # the second write fails with a permission error
+        try:
+            code, out = self.apply_(items)
+        finally:
+            os.chmod(os.path.join(self.cfg, MEM), 0o755)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("불확실하면", open(os.path.join(self.cfg, "CLAUDE.md")).read(), "the first file is put back")
 
     def test_apply_refuses_when_live_changed(self):
         self.ok("backup.py", "snapshot", "--run", self.run_dir)

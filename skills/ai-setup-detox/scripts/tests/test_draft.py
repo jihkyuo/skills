@@ -93,6 +93,47 @@ class Draft(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertFalse(os.path.exists(os.path.join(self.r, "draft", M + "pr-7-state.md")))
 
+    def test_undoing_a_delete_brings_its_index_line_back(self):
+        """Review #9: the last draft's index (already without the deleted file's line) was kept as «your rewrite»."""
+        run("draft.py", "skeleton", "--run", self.r)
+        merge = next(i["id"] for i in map(json.loads, open(os.path.join(self.r, "items.jsonl"))) if i["file"].endswith("go.md"))
+        write(os.path.join(self.r, "items-edits.jsonl"), json.dumps({"id": merge, "drop": True}) + "\n")  # keep one index line alive
+        run("draft.py", "apply", "--run", self.r)
+        idx = os.path.join(self.r, "draft", M + "MEMORY.md")
+        self.assertNotIn("pr-7-state", open(idx).read())
+        self.assertIn("go.md", open(idx).read())
+        sid = next(i["id"] for i in map(json.loads, open(os.path.join(self.r, "items.jsonl"))) if i["file"].endswith("pr-7-state.md"))
+        write(os.path.join(self.r, "items-edits.jsonl"), json.dumps({"id": sid, "drop": True}) + "\n")
+        run("draft.py", "apply", "--run", self.r)
+        self.assertTrue(os.path.exists(os.path.join(self.r, "draft", M + "pr-7-state.md")))
+        self.assertIn("pr-7-state", open(idx).read(), "the file is back, so is its index line")
+
+    def test_a_failed_rebuild_keeps_your_edits(self):
+        """Review #12: edits were renamed to .merged before the rebuild, so a failure lost them."""
+        write(os.path.join(self.r, "items.jsonl"), json.dumps({"id": "P1", "action": "고침", "file": "config/CLAUDE.md", "lines": [5, 5],
+                                                               "new": "작업은 직접 한다.", "effect": "e", "evidence": []}) + "\n")
+        edits = write(os.path.join(self.r, "items-edits.jsonl"), json.dumps({"id": "P1", "new": "작업은 직접 한다!"}) + "\n")
+        os.chmod(os.path.join(self.r, "snap", "config"), 0o000)  # the rebuild cannot read the frozen copy
+        try:
+            code, out = run("draft.py", "apply", "--run", self.r)
+        finally:
+            os.chmod(os.path.join(self.r, "snap", "config"), 0o755)
+        self.assertNotEqual(code, 0)
+        self.assertTrue(os.path.exists(edits), "your edits are still there to retry")
+        self.assertEqual(json.loads(open(os.path.join(self.r, "items.jsonl")).readline())["new"], "작업은 직접 한다.", "items unchanged")
+
+    def test_moving_an_item_to_other_lines_takes_effect(self):
+        """Review #13: an edit to «lines» kept the old units, so the old lines were still deleted."""
+        write(os.path.join(self.r, "items.jsonl"), json.dumps({"id": "P1", "action": "지움", "file": "config/CLAUDE.md", "lines": [7, 7],
+                                                               "effect": "e", "evidence": [{"type": "ai-judgment", "note": "n"}]}) + "\n")
+        run("draft.py", "apply", "--run", self.r)
+        run("ledger.py", "fill", "--run", self.r, "--items", os.path.join(self.r, "items.jsonl"), "--after", os.path.join(self.r, "draft"))
+        write(os.path.join(self.r, "items-edits.jsonl"), json.dumps({"id": "P1", "lines": [8, 8]}) + "\n")
+        run("draft.py", "apply", "--run", self.r)
+        g = open(os.path.join(self.r, "draft", "config/CLAUDE.md")).read()
+        self.assertIn("불확실하면 묻는다", g, "line 7 is no longer deleted")
+        self.assertNotIn("설명은 쉽게", g, "line 8 is")
+
     def test_index_worksheet_and_checked_answers(self):
         """The index rewrite goes through a worksheet (only the lines that must shrink) and a checked apply."""
         import datetime

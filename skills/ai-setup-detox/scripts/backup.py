@@ -3,11 +3,14 @@
 
   snapshot --run RUN                 copy every editable, non-sensitive, user-owned live file in RUN/snap.json -> RUN/backup/
   verify   --run RUN
-  apply    --run RUN --items I.jsonl --approvals A.json
-           only when state.may_apply; every target must still equal the frozen copy; each write is
-           "hash check, write temp, rename"; on any mismatch it stops and restores what it already wrote
-  restore  --run RUN [--apply]       overwrite ONLY paths listed in the backup manifest; delete ONLY files this skill
-                                     created (created_paths) whose hash is unchanged. Nothing else is ever deleted.
+  apply    --run RUN --items I.jsonl --approvals A.json [--draft DIR]
+           only when state.may_apply, the checks passed for these exact items (RUN/check.ok) and the approval is for
+           them; every target (and every file to delete) must still equal the frozen copy; each write is "hash check,
+           write temp, rename"; on any error or interruption it puts back what it already wrote. It records what it
+           wrote and the hash it left (manifest «applied»), new files as it makes them.
+  restore  --run RUN [--apply]       preview unless --apply. Puts back ONLY files the apply wrote, and only while they
+                                     still hold what the apply left; anything changed since is reported, not
+                                     overwritten. Deletes ONLY files this skill created whose hash is unchanged.
 """
 import argparse
 import json
@@ -44,7 +47,7 @@ def snapshot(a):
         man[rel] = {"live": live, "sha256": common.sha256_bytes(data)}
     json.dump({"files": man, "created_paths": {}}, open(os.path.join(out, "manifest.json"), "w"), ensure_ascii=False, indent=1)
     print(f"backup {len(man)} files -> {out}")
-    print(f"restore: python3 {os.path.abspath(__file__)} restore --run {os.path.abspath(a.run)} --apply")
+    print(f"restore (preview first, then add --apply): python3 {os.path.abspath(__file__)} restore --run {os.path.abspath(a.run)}")
     return 0
 
 
@@ -89,14 +92,23 @@ def apply(a):
     if not st.get("may_apply"):
         print(f"refused: scope={st.get('scope')} — a partial check never applies. Gaps: {len(st.get('gaps', []))}")
         return 4
+    if not os.path.exists(a.approvals):
+        print("refused: no approval recorded (ledger.py approve) — nothing applied")
+        return 4
     ap = j(a.approvals)
-    if ap["items_sha256"] != common.sha256_file(a.items):
+    items_sha = common.sha256_file(a.items)
+    if ap["items_sha256"] != items_sha:
         print("refused: items changed after approval")
         return 4
+    ok_p = os.path.join(a.run, "check.ok")
+    if not os.path.exists(ok_p) or j(ok_p).get("items_sha256") != items_sha:
+        print("refused: the checks have not passed for these exact items (RUN/check.ok) — run the checks, show the proposal, ask")
+        return 4
+    draft = os.path.abspath(a.draft or os.path.join(a.run, "draft"))
     import subprocess
     cov = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ledger.py"), "coverage",
                           "--run", a.run, "--items", a.items, "--before", os.path.join(a.run, "snap"),
-                          "--after", os.path.join(a.run, "draft"), "--approvals", a.approvals], capture_output=True, text=True)
+                          "--after", draft, "--approvals", a.approvals], capture_output=True, text=True)
     if cov.returncode != 0:
         print("refused: the draft holds changes not covered by approved items\n" + cov.stdout[-1500:])
         return 4
@@ -106,7 +118,6 @@ def apply(a):
         print("refused: no backup yet")
         return 4
     bman = j(bman_p)
-    draft = os.path.join(a.run, "draft")
     items = [json.loads(l) for l in open(a.items, encoding="utf-8") if l.strip()]
     dests = {i.get("dest") for i in items if ap["status"].get(i.get("id")) == "approve" and i.get("dest")}
     targets, ignored = [], []
@@ -130,34 +141,53 @@ def apply(a):
         if live and rel not in bman["files"]:
             print(f"refused: {rel} is not in the backup (not editable)")
             return 4
+    for rel in deleted:
+        live = snap[rel]["live"]
+        if os.path.exists(live) and common.sha256_file(live) != snap[rel]["sha256"]:
+            print(f"refused: {rel} (to delete) changed since the frozen copy — re-check that unit; nothing written")
+            return 4
+        if rel not in bman["files"]:
+            print(f"refused: {rel} (to delete) is not in the backup")
+            return 4
     written = []
+    applied = bman.setdefault("applied", {})
+
+    def save():
+        json.dump(bman, open(bman_p, "w"), ensure_ascii=False, indent=1)
     try:
         for rel, live, data, want in targets:
             if live is None:
                 live = live_for(a.run, rel)
                 if live is None or os.path.lexists(live):
                     raise RuntimeError(f"new file {rel} has no free live path")
-                atomic_write(live, data)
                 bman["created_paths"][live] = common.sha256_bytes(data)
+                save()  # recorded before the write: an interruption still leaves restore a way to remove it
+                atomic_write(live, data)
                 continue
             if common.sha256_file(live) != want:
                 raise RuntimeError(f"{rel} changed during apply")
-            atomic_write(live, data)
             written.append(rel)
+            atomic_write(live, data)
+            applied[rel] = {"live": live, "after": common.sha256_bytes(data)}
         for rel in deleted:
             live = snap[rel]["live"]
-            if os.path.exists(live) and common.sha256_file(live) == snap[rel]["sha256"]:
-                os.remove(live)
+            if os.path.exists(live):
                 written.append(rel)
-    except RuntimeError as e:
-        print(f"stopped: {e}; restoring {len(written)} files already written")
+                os.remove(live)
+                applied[rel] = {"live": live, "after": None}
+    except BaseException as e:  # any error or Ctrl-C: put back what was written, then report (and re-raise an interrupt)
+        print(f"stopped: {type(e).__name__}: {e}; restoring {len(written)} files already written")
         for rel in written:
             atomic_write(bman["files"][rel]["live"], open(os.path.join(a.run, "backup", "files", rel), "rb").read())
+            applied.pop(rel, None)
         for live, h in bman["created_paths"].items():
             if os.path.exists(live) and common.sha256_file(live) == h:
                 os.remove(live)
+        save()
+        if not isinstance(e, Exception):
+            raise
         return 4
-    json.dump(bman, open(bman_p, "w"), ensure_ascii=False, indent=1)
+    save()
     if ignored:
         print(f"ignored {len(ignored)} files in the draft that are not targets: " + ", ".join(sorted(ignored)[:5]) + (" …" if len(ignored) > 5 else ""))
     print(f"applied: {len(written)} files ({len(deleted)} deleted)")
@@ -166,21 +196,31 @@ def apply(a):
 
 def restore(a):
     bman = j(os.path.join(a.run, "backup", "manifest.json"))
-    n = 0
-    for rel, m in bman["files"].items():
+    applied = bman.get("applied")
+    if applied is None:
+        print("no apply was recorded in this backup — nothing to put back (files are never overwritten blindly)")
+        return 0
+    n, kept = 0, 0
+    for rel, m in applied.items():
         live = m["live"]
         cur = common.sha256_file(live) if os.path.exists(live) else None
-        if cur != m["sha256"]:
-            print(("restored " if a.apply else "differs  ") + rel)
-            if a.apply:
-                atomic_write(live, open(os.path.join(a.run, "backup", "files", rel), "rb").read())
-            n += 1
+        if cur == bman["files"][rel]["sha256"]:
+            continue  # already as it was
+        if cur != m["after"]:  # changed after the apply (a person or another session): not ours to overwrite
+            print(f"not overwritten {rel} — changed after the apply; compare it with {os.path.join(a.run, 'backup', 'files', rel)}")
+            kept += 1
+            continue
+        print(("restored " if a.apply else "would restore ") + rel)
+        if a.apply:
+            atomic_write(live, open(os.path.join(a.run, "backup", "files", rel), "rb").read())
+        n += 1
     for live, h in bman.get("created_paths", {}).items():
         if os.path.exists(live) and common.sha256_file(live) == h:
             print(("removed  " if a.apply else "created  ") + live)
             if a.apply:
                 os.remove(live)
-    print(f"{n} files differ from the backup" + ("" if a.apply else " (preview — add --apply)") + ". Files outside the backup are never deleted.")
+    print(f"{n} files {'restored' if a.apply else 'would be restored (dry run — add --apply)'}, {kept} not overwritten. "
+          "Files the apply did not write, and files outside the backup, are never touched.")
     return 0
 
 
@@ -190,6 +230,7 @@ def main():
     for name in ("snapshot", "verify"):
         x = s.add_parser(name); x.add_argument("--run", required=True)
     ap = s.add_parser("apply"); ap.add_argument("--run", required=True); ap.add_argument("--items", required=True); ap.add_argument("--approvals", required=True)
+    ap.add_argument("--draft", help="the tree to write (default RUN/draft; steps.py apply passes the approved-only rebuild)")
     r = s.add_parser("restore"); r.add_argument("--run", required=True); r.add_argument("--apply", action="store_true")
     a = p.parse_args()
     return {"snapshot": snapshot, "verify": verify, "apply": apply, "restore": restore}[a.cmd](a)

@@ -445,23 +445,30 @@ def index(a):
     return 0
 
 
+def written_tree(run):
+    """What apply writes: the approved items only, rebuilt from the frozen copy (RUN/draft-approved)."""
+    return os.path.join(run, "draft-approved")
+
+
 def apply(a):
     run = a.run
     if not os.path.exists(os.path.join(run, "backup")):
         if py("backup.py", "snapshot", "--run", run)[0] or py("backup.py", "verify", "--run", run)[0]:
             print("STOP: backup failed")
             return 2
+    tree = written_tree(run)
+    if py("draft.py", "apply", "--run", run, "--approvals", os.path.join(run, "approvals.json"), "--out", tree)[0]:
+        print("STOP: could not build the approved-only tree")
+        return 2
     code, out = py("backup.py", "apply", "--run", run, "--items", os.path.join(run, "items.jsonl"),
-                   "--approvals", os.path.join(run, "approvals.json"), tail=20)
+                   "--approvals", os.path.join(run, "approvals.json"), "--draft", tree, tail=20)
     if code:
         print("STOP: apply refused (see above)")
         return code
     lim = os.path.join(run, "limits.json")
-    py("lint.py", "check", "--root", os.path.join(run, "draft"), "--baseline", os.path.join(run, "snap"), "--limits", lim,
+    py("lint.py", "check", "--root", tree, "--baseline", os.path.join(run, "snap"), "--limits", lim,
        "--json", os.path.join(run, "lint-after.json"), "--max-warnings", "0", tail=6)
     py("lint.py", "compare", os.path.join(run, "lint-before.json"), os.path.join(run, "lint-after.json"), tail=14)
-    py("ledger.py", "coverage", "--run", run, "--items", os.path.join(run, "items.jsonl"), "--before", os.path.join(run, "snap"),
-       "--after", os.path.join(run, "draft"), "--approvals", os.path.join(run, "approvals.json"), tail=4)
     return reaudit(a)
 
 
@@ -472,7 +479,7 @@ def reaudit(a):
     pending = [u for u in json.load(open(os.path.join(run, "units.json"))) if u.get("reaudit_of")
                and not glob.glob(os.path.join(run, "audit", u["id"] + ".meta.json"))]
     if not pending:
-        py("inventory.py", "reaudit", "--run", run, "--after", os.path.join(run, "draft"))
+        py("inventory.py", "reaudit", "--run", run, "--after", written_tree(run))
         pending = [u for u in json.load(open(os.path.join(run, "units.json"))) if u["id"] not in before]
     if not pending:
         print("nothing changed — no re-audit")
@@ -481,7 +488,7 @@ def reaudit(a):
     st = common.load_state(run)
     import runner
     for u in pending:
-        nbytes = sum(os.path.getsize(os.path.join(run, "draft", f)) for f in u["files"])
+        nbytes = sum(os.path.getsize(os.path.join(written_tree(run), f)) for f in u["files"])
         est = estimate(loc, "official", nbytes)
         usd = a.reaudit_usd or cap_of(est)
         room = (st.get("budget_usd") or 0) - runner.spent(run)
@@ -494,7 +501,7 @@ def reaudit(a):
     plan_p = os.path.join(run, "plan.json")
     plan = json.load(open(plan_p)) if os.path.exists(plan_p) else []
     json.dump(plan + [{"unit": u["id"], "kind": "official", "files": len(u["files"]), "cap": u["cap"]} for u in pending], open(plan_p, "w"), indent=1)
-    code = launch_units(run, [dict(u, producer_hint="official-tool") for u in pending], os.path.join(run, "draft"), a.model)
+    code = launch_units(run, [dict(u, producer_hint="official-tool") for u in pending], written_tree(run), a.model)
     if code:
         return code
     c = cfg(run)
@@ -599,7 +606,10 @@ def clean(a):
     tdir = loc.get("runner", {}).get("transcript_dir")
     if tdir:  # the runners' own transcripts: every folder named after a working folder inside this run (mirror, work/…)
         enc = re.sub(r"[/.]", "-", run)
-        gone += sorted(glob.glob(os.path.expanduser(tdir.format(encoded=enc))) + glob.glob(os.path.expanduser(tdir.format(encoded=enc + "-*"))))
+        own = [enc] + [enc + "-" + re.sub(r"[/.]", "-", sub) for sub in ("mirror", "index")] + \
+              [enc + "-work-" + re.sub(r"[/.]", "-", n) for n in (os.listdir(os.path.join(run, "work")) if os.path.isdir(os.path.join(run, "work")) else [])]
+        # exactly this run's working folders — not another folder whose name merely starts the same way
+        gone += sorted(p for e in own for p in glob.glob(os.path.expanduser(tdir.format(encoded=glob.escape(e)))))
     print("deleting removes (message extracts, mirror results, frozen copy, draft, runner transcripts"
           + (", backup" if not a.keep_backup else "") + "):")
     for g in gone:
