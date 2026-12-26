@@ -126,20 +126,51 @@ class Inventory(Env):
         st = json.load(open(os.path.join(r, "state.json")))
         self.assertEqual(st["scope"], "partial", "files that resolve outside the copy are a gap, not silently skipped")
 
-    def test_real_mode_top_level_linked_folder_is_the_config(self):
-        """A profile whose «projects» links to the agent's real projects folder: that is where the agent itself keeps memory."""
+    def linked_profile(self, target):
+        """A profile config root whose top-level «projects» is a link to TARGET; the harness names a home AI folder."""
         prof = os.path.join(self.d, "profile")
-        os.makedirs(prof)
+        os.makedirs(prof, exist_ok=True)
         write(os.path.join(prof, "CLAUDE.md"), "# p\n\n- 규칙\n")
-        os.symlink(os.path.join(self.cfg, "projects"), os.path.join(prof, "projects"))
-        h = harness(self.d, os.path.join(self.d, "t", "*.jsonl"), prof)
+        os.symlink(target, os.path.join(prof, "projects"))
+        home_ai = os.path.join(self.d, "home", ".claude")
+        h = harness(self.d, os.path.join(self.d, "t", "*.jsonl"), prof, extra={"home_config_dirs": [home_ai]})
         r = os.path.join(self.d, "run5")
         write(os.path.join(r, "roots.json"), json.dumps({"copy_mode": False, "candidates": []}))
+        return h, r, home_ai
+
+    def test_real_mode_link_into_the_home_ai_folder_is_followed_after_a_yes(self):
+        """Owner's rule (12-26): a top-level link into the home AI folder is followed — after showing where it really is."""
+        import shutil
+        home_ai = os.path.join(self.d, "home", ".claude")
+        shutil.copytree(os.path.join(self.cfg, "projects"), os.path.join(home_ai, "projects"))
+        h, r, _ = self.linked_profile(os.path.join(home_ai, "projects"))
         self.ok("inventory.py", "scan", "--harness", h, "--run", r)
         inv = json.load(open(os.path.join(r, "inventory.json")))
         go = next(it for it in inv["items"] if it["rel"].endswith("memory/go.md"))
-        self.assertTrue(go["editable"], "the profile's own top-level link is part of its config")
-        self.assertTrue(inv.get("linked_roots"), "and it is listed so the gate can show it")
+        self.assertFalse(go["readable"], "not followed before the person says yes")
+        lk = inv["linked_roots"][0]
+        self.assertEqual(lk["status"], "needs_confirm")
+        self.assertEqual(lk["real"], os.path.realpath(os.path.join(home_ai, "projects")))
+        st = json.load(open(os.path.join(r, "state.json")))
+        self.assertTrue(any("맞나요" in g["detail"] or "confirm" in g["detail"] for g in st["gaps"]), st["gaps"])
+        self.ok("inventory.py", "confirm-links", "--run", r, "--link", lk["link"])
+        self.ok("inventory.py", "scan", "--harness", h, "--run", r)
+        inv = json.load(open(os.path.join(r, "inventory.json")))
+        go = next(it for it in inv["items"] if it["rel"].endswith("memory/go.md"))
+        self.assertTrue(go["editable"], "after the yes, it is the config")
+        self.assertEqual(inv["linked_roots"][0]["status"], "confirmed")
+
+    def test_real_mode_link_elsewhere_is_not_followed(self):
+        """Owner's rule (12-26): a top-level link pointing anywhere but the home AI folder is not followed, with the reason."""
+        h, r, _ = self.linked_profile(os.path.join(self.cfg, "projects"))
+        self.ok("inventory.py", "scan", "--harness", h, "--run", r)
+        inv = json.load(open(os.path.join(r, "inventory.json")))
+        self.assertEqual(inv["linked_roots"][0]["status"], "refused")
+        go = next(it for it in inv["items"] if it["rel"].endswith("memory/go.md"))
+        self.assertFalse(go["readable"])
+        self.assertIn("AI", go["why"], "the reason names the rule")
+        code, out = run("inventory.py", "confirm-links", "--run", r, "--link", inv["linked_roots"][0]["link"])
+        self.assertNotEqual(code, 0, "a yes cannot open a link outside the home AI folder")
 
     def test_real_mode_reads_but_never_edits_through_a_link_out(self):
         """Recheck #1 (real mode): a linked folder that leads outside the config root is read-only."""

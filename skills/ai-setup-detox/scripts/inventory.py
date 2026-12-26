@@ -174,17 +174,39 @@ def scan(a):
     checkouts = [c["path"] for c in roots_data["candidates"] if c["decision"] == "included" and c["exists"]]
     allowed = [croot] + checkouts
     copy_mode = bool(roots_data.get("copy_mode"))
-    linked_roots = []
-    if not copy_mode and os.path.isdir(croot):  # real mode: a linked folder at the top of the config root is the agent's own
-        for e in sorted(os.listdir(croot)):  # layout (it reads and writes there itself); deeper links stay read-only
+    linked_roots, blocked = [], []
+    if not copy_mode and os.path.isdir(croot):
+        # real mode, owner's rule (12-26): a top-level link is followed only when it really points inside a home AI settings
+        # folder (harness «home_config_dirs», e.g. ~/.claude) and the person said yes to «it really is here»; any other
+        # link is not followed. Copy mode never follows links.
+        home = [os.path.realpath(common.expand(x)) for x in loc.get("home_config_dirs", [])]
+        cp = os.path.join(a.run, "links-confirmed.json")
+        yes = set(jload(cp, [])) if os.path.exists(cp) else set()
+        for e in sorted(os.listdir(croot)):
             p = os.path.join(croot, e)
-            if os.path.islink(p) and os.path.isdir(p):
-                linked_roots.append({"link": p, "real": os.path.realpath(p)})
-                allowed.append(os.path.realpath(p))
+            if not (os.path.islink(p) and os.path.isdir(p)):
+                continue
+            real = os.path.realpath(p)
+            in_home = any(real == h or real.startswith(h + os.sep) for h in home)
+            status = ("confirmed" if real in yes else "needs_confirm") if in_home else "refused"
+            linked_roots.append({"link": p, "real": real, "status": status})
+            if status == "confirmed":
+                allowed.append(real)
+            else:
+                why = (f"link {p} → {real}: 실제 위치는 여기입니다, 맞나요? — confirm before it is followed (steps.py confirm-links)"
+                       if status == "needs_confirm" else
+                       f"link {p} → {real}: outside the home AI settings folders ({', '.join(home) or 'none named'}) — not followed")
+                blocked.append((p, why))
     items, seen_real, not_followed = [], {}, []
 
     def add(path, base, prefix, kind, owner, loaded):
         rel = prefix + os.path.relpath(path, base)
+        stop = next((why for lp, why in blocked if path == lp or path.startswith(lp + os.sep)), None)
+        if stop:  # under a link that is not followed: not opened at all
+            it = {"path": path, "rel": rel, "kind": kind, "owner": owner, "loaded": loaded, "link": True,
+                  "readable": False, "editable": False, "sensitive": False, "why": stop}
+            items.append(it)
+            return it
         it = classify(path, base, rel, kind, owner, loaded, pats, allowed, copy_mode)
         key = it.get("real", path)
         if key in seen_real:
@@ -235,7 +257,8 @@ def scan(a):
                 add(p, base, "config/" if base == croot else f"repo/{encode(base)}/", "settings", "user", "always")
     jsave(os.path.join(a.run, "inventory.json"), {"config_root": croot, "checkouts": checkouts, "items": items, "copy_mode": copy_mode, "linked_roots": linked_roots})
     gaps = [{"kind": "unreadable", "detail": f"{it['rel']}: {it['why']}"} for it in items
-            if not it["readable"] and not it["sensitive"] and it["kind"] not in ("settings", "installed-skill")] + not_followed
+            if not it["readable"] and not it["sensitive"] and it["kind"] not in ("settings", "installed-skill")] + not_followed \
+        + [{"kind": "link", "detail": why} for _, why in blocked]
     st = common.set_gaps(a.run, "scan", gaps)
     by = {}
     for it in items:
@@ -466,6 +489,27 @@ def reaudit(a):
     return 0
 
 
+def confirm_links(a):
+    """Record the person's yes to «the real place is here» for top-level links that point inside a home AI folder."""
+    inv = jload(os.path.join(a.run, "inventory.json"))
+    known = {x["link"]: x for x in inv.get("linked_roots", [])}
+    cp = os.path.join(a.run, "links-confirmed.json")
+    yes = set(jload(cp, [])) if os.path.exists(cp) else set()
+    for link in a.link:
+        x = known.get(link) or known.get(os.path.abspath(common.expand(link)))
+        if not x:
+            print(f"refused: {link} is not a top-level link of the config root (run scan first)")
+            return 2
+        if x["status"] == "refused":
+            print(f"refused: {link} → {x['real']} is outside the home AI settings folders — it is never followed")
+            return 2
+        yes.add(x["real"])
+        print(f"confirmed: {link} → {x['real']}")
+    jsave(cp, sorted(yes))
+    print("run scan (steps.py prepare) again")
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser()
     s = p.add_subparsers(dest="cmd", required=True)
@@ -478,9 +522,10 @@ def main():
     n = s.add_parser("snap"); n.add_argument("--run", required=True)
     u = s.add_parser("units"); u.add_argument("--run", required=True); u.add_argument("--max-bytes", type=int, default=300000)
     u.add_argument("--rubric")
+    cl = s.add_parser("confirm-links"); cl.add_argument("--run", required=True); cl.add_argument("--link", action="append", required=True)
     ra = s.add_parser("reaudit"); ra.add_argument("--run", required=True); ra.add_argument("--after", required=True)
     a = p.parse_args()
-    return {"reaudit": reaudit, "roots": roots, "decide": decide, "scan": scan, "hooks": hooks, "contexts": contexts, "snap": snap, "units": units}[a.cmd](a)
+    return {"confirm-links": confirm_links, "reaudit": reaudit, "roots": roots, "decide": decide, "scan": scan, "hooks": hooks, "contexts": contexts, "snap": snap, "units": units}[a.cmd](a)
 
 
 if __name__ == "__main__":

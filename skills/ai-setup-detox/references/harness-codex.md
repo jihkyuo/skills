@@ -12,20 +12,45 @@
   "ignorable_types": [],
   "config_root_env": "CODEX_HOME",
   "config_root_default": "~/.codex",
-  "global_files": ["AGENTS.md", "AGENTS.override.md"],
-  "user_globs": {"prompt": "prompts/*.md", "skill": "skills/*/SKILL.md"},
+  "global_files": [
+    "AGENTS.md",
+    "AGENTS.override.md"
+  ],
+  "user_globs": {
+    "prompt": "prompts/*.md",
+    "skill": "skills/*/SKILL.md"
+  },
   "memory_glob": "memories/*.md",
   "memory_dir_for_checkout": "memories/",
   "installed_skill_globs": [],
   "plugin_hook_globs": [],
-  "project_files": ["AGENTS.md", "AGENTS.override.md"],
-  "settings_files": [],
-  "never_read": ["config.toml", "auth.json"],
-  "doc_sources": [
-    {"id": "agents-md", "url": "https://developers.openai.com/codex/guides/agents-md", "allowed_domains": ["developers.openai.com", "openai.com"]}
+  "project_files": [
+    "AGENTS.md",
+    "AGENTS.override.md"
   ],
-  "default_limits": {"memory_index_max_lines": 200, "memory_index_max_bytes": 32768},
-  "ask_tool_names": []
+  "settings_files": [],
+  "never_read": [
+    "config.toml",
+    "auth.json"
+  ],
+  "doc_sources": [
+    {
+      "id": "agents-md",
+      "url": "https://developers.openai.com/codex/guides/agents-md",
+      "allowed_domains": [
+        "developers.openai.com",
+        "openai.com"
+      ]
+    }
+  ],
+  "default_limits": {
+    "memory_index_max_lines": 200,
+    "memory_index_max_bytes": 32768
+  },
+  "ask_tool_names": [],
+  "home_config_dirs": [
+    "~/.codex"
+  ]
 }
 ```
 

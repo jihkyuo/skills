@@ -145,6 +145,10 @@ def start(a):
     return 0
 
 
+def confirm_links(a):
+    return py("inventory.py", "confirm-links", "--run", a.run, *sum((["--link", x] for x in a.link), []))[0]
+
+
 def limits_auto(run, loc):
     """Find the doc sentence that states the index limit and record it; fall back (a gap) when it is not there."""
     lim = loc["default_limits"]
@@ -168,11 +172,24 @@ def prepare(a):
     h, loc = c["harness"], common.harness(c["harness"])
     steps = [("inventory.py", "decide", "--run", run, *sum((["--exclude", x] for x in a.exclude or []), [])),
              ("inventory.py", "scan", "--harness", h, "--run", run, *(["--root", c["copy"]] if c["copy"] else [])),
+             "links?",
              ("messages.py", "hooks", "--harness", h, "--out", os.path.join(run, "hooks-observed.json")),
              ("inventory.py", "hooks", "--harness", h, "--run", run, "--observed", os.path.join(run, "hooks-observed.json")),
              ("inventory.py", "contexts", "--harness", h, "--run", run),
              ("inventory.py", "snap", "--run", run)]
     for s in steps:
+        if s == "links?":  # a top-level link into the home AI folder waits for the person's yes before anything is copied
+            inv = json.load(open(os.path.join(run, "inventory.json")))
+            ask = [x for x in inv.get("linked_roots", []) if x["status"] == "needs_confirm"]
+            for x in inv.get("linked_roots", []):
+                if x["status"] == "refused":
+                    print(f"not followed: {x['link']} → {x['real']} (outside the home AI settings folders) — its files are a gap")
+            if ask:
+                print("STOP — ask once: 실제 위치는 여기입니다, 맞나요?\n" + "\n".join(f"  {x['link']} → {x['real']}" for x in ask)
+                      + f"\nyes: python3 {os.path.abspath(__file__)} confirm-links --run {run} " + " ".join(f"--link {x['link']}" for x in ask)
+                      + " — then prepare again")
+                return 2
+            continue
         code, out = py(*s, quiet=True)
         if code:
             print(f"STOP at {s[0]} {s[1]}:\n{out[-1500:]}")
@@ -655,6 +672,7 @@ def main():
     x = s.add_parser("start"); x.add_argument("--harness", required=True); x.add_argument("--copy"); x.add_argument("--parent", action="append")
     x.add_argument("--run")
     x = s.add_parser("prepare"); x.add_argument("--run", required=True); x.add_argument("--exclude", action="append")
+    x = s.add_parser("confirm-links"); x.add_argument("--run", required=True); x.add_argument("--link", action="append", required=True)
     x = s.add_parser("audit"); x.add_argument("--run", required=True); x.add_argument("--budget", type=float, required=True)
     x.add_argument("--model"); x.add_argument("--max", type=int, default=540)
     x = s.add_parser("wait"); x.add_argument("--run", required=True); x.add_argument("--max", type=int, default=540)
@@ -673,7 +691,7 @@ def main():
     a = p.parse_args()
     if a.cmd != "start":
         a.run = os.path.abspath(os.path.expanduser(a.run))
-    return {"start": start, "prepare": prepare, "audit": audit, "wait": wait, "check": check, "draft": draft, "index": index, "apply": apply, "reaudit": reaudit,
+    return {"start": start, "prepare": prepare, "confirm-links": confirm_links, "audit": audit, "wait": wait, "check": check, "draft": draft, "index": index, "apply": apply, "reaudit": reaudit,
             "mirror-plan": mirror_plan, "mirror": mirror, "cost": cost, "clean": clean}[a.cmd](a)
 
 
