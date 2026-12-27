@@ -56,6 +56,8 @@ def build(run, indexes=None):
             errors.append(f"item {n}: tag must be one of {TAGS}")
         if not it.get("changes"):
             errors.append(f"item {n}: no changes")
+        removed, mem_kept, moved_out = [], set(), False
+        is_mem = lambda r: snap.get(r, {}).get("kind", "").startswith("memory") or "/memory/" in r
         for c in it.get("changes") or []:
             rel = c.get("file", "")
             if "create" in c:
@@ -64,6 +66,7 @@ def build(run, indexes=None):
                     continue
                 texts[rel] = c["create"]
                 created.add(rel)
+                moved_out |= not is_mem(rel)
                 bans.setdefault(i, []).extend((rel, None, ln) for ln in ban_lines(c["create"]))
                 continue
             if rel not in snap and rel not in created:
@@ -82,7 +85,10 @@ def build(run, indexes=None):
                 if hit:
                     bans.setdefault(i, []).extend((rel, ln, None) for ln in hit)
                 texts[rel] = None
+                removed.append(now)
+                mem_kept.discard(rel)
             elif "append" in c:
+                moved_out |= not is_mem(rel)
                 bans.setdefault(i, []).extend((rel, None, ln) for ln in ban_lines(c["append"]))
                 texts[rel] = now.rstrip("\n") + "\n\n" + c["append"].strip("\n") + "\n"
             elif "lines" in c or ("old" in c and "new" in c):
@@ -111,8 +117,22 @@ def build(run, indexes=None):
                 was = {common.norm(x) for x in old.splitlines()}
                 bans.setdefault(i, []).extend((rel, None, ln) for ln in ban_lines(new) if common.norm(ln) not in was)
                 texts[rel] = now.replace(old, new, 1)
+                if not new.strip():
+                    removed.append(old)
+                if is_mem(rel) and not new.strip() and old.endswith("\n"):  # whole lines taken out (not a link fixed inline)
+                    mem_kept.add(rel)
             else:
                 errors.append(f"item {n}: a change needs old+new, lines(+new), delete, append or create")
+        mem_kept = {r for r in mem_kept if texts.get(r, "") is not None}
+        if moved_out and mem_kept and not str(it.get("keep_reason") or "").strip():
+            errors.append(f"item {n}: moves text out of {', '.join(sorted(mem_kept))} but keeps the file — delete it, "
+                          "or give «keep_reason» (shown on the page)")
+        if "conflict" in it:  # one side goes: rewriting both into a softer pair keeps the clash
+            cf = it["conflict"] if isinstance(it["conflict"], dict) else {}
+            if not (str(cf.get("keep") or "").strip() and str(cf.get("drop") or "").strip()):
+                errors.append(f"item {n}: a conflict item names «keep» and «drop»")
+            elif not any(cf["drop"] in t for t in removed) or any(cf["drop"] in (t or "") for t in texts.values()):
+                errors.append(f"item {n}: a conflict item removes its «drop» side («{cf['drop'][:50]}» is not in a removed line or file)")
     bans = {i: b for i, b in bans.items() if b}
     auto = []
     gone = {rel for rel, t in texts.items() if t is None}
@@ -200,14 +220,55 @@ def what(c):
     return f"{f} — «{short(c.get('shown_old', c.get('old')))}» → " + (f"«{short(c.get('new'))}»" if c.get("new") else "지움")
 
 
+def index_plan(run, tree):
+    """For an index still over 80% of its limit after the fix: a per-line byte budget and the lines over it, named by their
+    line in the frozen copy (so a «lines» change can rewrite them). Returns one summary line per index (and RUN/index-plan.md)."""
+    v = json.load(open(os.path.join(run, "limits.json"), encoding="utf-8"))["values"]
+    max_lines, max_bytes = int(v["memory_index_max_lines"]), int(v["memory_index_max_bytes"])
+    out, md = [], ["# 목차 다시 쓰기 계획 (진행자용)", ""]
+    for d, _, fs in os.walk(tree):
+        if "MEMORY.md" not in fs:
+            continue
+        p = os.path.join(d, "MEMORY.md")
+        rel = os.path.relpath(p, tree)
+        lines = open(p, encoding="utf-8").read().splitlines()
+        size = sum(len((x + "\n").encode()) for x in lines)
+        if size <= 0.8 * max_bytes and len(lines) <= 0.8 * max_lines:
+            continue
+        sp = os.path.join(run, "snap", rel)
+        snap_no = {}
+        for k, x in enumerate(open(sp, encoding="utf-8").read().splitlines() if os.path.exists(sp) else [], 1):
+            snap_no.setdefault(x, k)
+        idx = [x for x in lines if INDEX_LINE.match(x)]
+        other = size - sum(len((x + "\n").encode()) for x in idx)
+        budget = int((0.8 * max_bytes - other) / max(1, len(idx))) - 1
+        over = [x for x in idx if len(x.encode()) > budget]
+        cut_lines = max(0, len(lines) - int(0.8 * max_lines))
+        md += [f"## {rel}", "", f"지금 {len(lines)}줄 · {size}바이트, 목표 {int(0.8 * max_lines)}줄 · {int(0.8 * max_bytes)}바이트(한도의 80%).",
+               (f"줄 수로도 넘는다 — 파일을 {cut_lines}개 더 지우거나 합쳐야 한다. " if cut_lines else "")
+               + (f"줄마다 {budget}바이트 아래로 설명을 다시 쓰면 들어간다(넘는 줄 {len(over)}개)." if budget >= 90 else
+                  f"줄마다 {budget}바이트 아래로 깎아야만 들어간다 — 깎지 말고 비슷한 주제 파일을 합치거나 더 지운다."), "",
+               "| 고정 사본 줄 | 바이트 | 넘는 바이트 | 지금 줄 |", "|---|---|---|---|"]
+        md += [f"| {snap_no.get(x, '새 줄')} | {len(x.encode())} | {len(x.encode()) - budget} | {short(x, 160)} |" for x in over]
+        out.append(f"index plan: {rel} {size} bytes / target {int(0.8 * max_bytes)} — every line under {budget} bytes; "
+                   f"{len(over)} lines over it" + (f", and {cut_lines} lines too many" if cut_lines else ""))
+    pp = os.path.join(run, "index-plan.md")
+    if out:
+        open(pp, "w", encoding="utf-8").write("\n".join(md) + "\n")
+    elif os.path.exists(pp):
+        os.remove(pp)
+    return out
+
+
 def page(run, items, res, new_errors, broken):
-    order = sorted(range(len(items)), key=lambda i: (i not in res["bans"], i))
+    top = lambda i: i in res["bans"] or bool(items[i].get("conflict"))
+    order = sorted(range(len(items)), key=lambda i: (not top(i), i))
     num = {i: k + 1 for k, i in enumerate(order)}
     out = [f"# 제안서 — 항목 {len(items)}개", "",
            f"고친 뒤 기계 검사: 새 오류 {len(new_errors)}개 · 끊긴 링크 {broken}개",
            "", "승인은 셋 중 하나로 답한다: «전부» · 번호(예: 1, 3, 5) · «안 함». 승인하기 전에는 설정 파일을 건드리지 않는다.", ""]
     out += [f"- 새 오류: {e}" for e in new_errors[:20]]
-    banned = [i for i in order if i in res["bans"]]
+    banned = [i for i in order if top(i)]
 
     def item(i):
         it = items[i]
@@ -223,15 +284,19 @@ def page(run, items, res, new_errors, broken):
             else:
                 lines.append(f"- 금지 줄: {f} «{short(ln, 200)}» → " + (f"«{short(after, 200)}»" if after else "지움"))
         lines += [f"- 금지 줄: {f} 외 {k - 3}줄" for f, k in seen.items() if k > 3]
+        if it.get("conflict"):
+            lines.append(f"- 남길 쪽: {it['conflict']['keep']} · 지울 쪽: «{short(it['conflict']['drop'], 200)}»")
+        if it.get("keep_reason"):
+            lines.append(f"- 남김 이유: {it['keep_reason']}")
         lines += [f"- 왜: {it['why']}", f"- 고치면: {it['effect']}", ""]
         return lines
     if banned:
-        out += ["", f"## 먼저 보세요 — «하지 마라»·«…만» 같은 금지 줄을 지우거나 바꾸거나 더하는 항목 {len(banned)}개", ""]
+        out += ["", f"## 확인할 것 — 금지 줄(«하지 마라»·«…만»)을 지우거나 바꾸거나 더하는 항목, 충돌을 한쪽으로 푸는 항목 {len(banned)}개", ""]
         for i in banned:
             out += item(i)
     out += ["", "## 항목" if not banned else "## 나머지 항목", ""]
     for i in order:
-        if i not in res["bans"]:
+        if not top(i):
             out += item(i)
     if res["auto"]:
         out += ["## 따라서 고쳐지는 것", "", f"- 지운 파일을 가리키던 목차 줄 {len(res['auto'])}개가 같이 빠진다."]
@@ -260,7 +325,10 @@ def build_cmd(a):
     open(os.path.join(run, "proposal.md"), "w", encoding="utf-8").write(md)
     json.dump({"items_sha256": common.sha256_file(os.path.join(run, "items.json")), "order": order,
                "new_errors": len(new_errors), "broken_links": broken}, open(os.path.join(run, "proposal.json"), "w"), indent=1)
-    print(f"proposal: {len(items)} items ({len(res['bans'])} change a ban line — on top), index lines dropped with their files "
+    for x in index_plan(run, tree):
+        print(x + f" — rewrite them as an item ({os.path.join(run, 'index-plan.md')})")
+    ntop = sum(1 for i in range(len(items)) if i in res["bans"] or items[i].get("conflict"))
+    print(f"proposal: {len(items)} items ({ntop} to check — on top), index lines dropped with their files "
           f"{len(res['auto'])}; after the fix: new errors {len(new_errors)}, broken links {broken}")
     for e in new_errors[:12]:
         print("  new error: " + e[:220])

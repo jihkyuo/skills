@@ -262,7 +262,7 @@ class Proposal(Env):
                     it("목차를 지우는 파일", {"file": GO, "delete": True})])
         code, out, md = self.proposal()
         self.assertEqual(code, 0, out)
-        top = md.index("먼저 보세요")
+        top = md.index("확인할 것")
         self.assertLess(top, md.index("push 줄 고침"))
         self.assertLess(top, md.index("목차를 지우는 파일"), "a whole-file delete holding «묻지 않고» is a ban change too")
         self.assertLess(md.index("목차를 지우는 파일"), md.index("나머지 항목"))
@@ -279,14 +279,14 @@ class Proposal(Env):
         self.items([it("끝난 PR 메모리", {"file": "config/" + MEM + "/pr-7.md", "delete": True})])
         code, out, md = self.proposal()
         self.assertEqual(code, 0, out)
-        self.assertNotIn("먼저 보세요", md, "«배포하지 않음» in a status note is not a rule")
+        self.assertNotIn("확인할 것", md, "«배포하지 않음» in a status note is not a rule")
 
     def test_a_kept_ban_line_is_not_flagged(self):
         write(os.path.join(self.run_dir, "snap", G), "# rules\n\n- main에는 push하지 않는다. 늘 확인한다.\n- 설명은 쉽게 한다.\n")
         self.items([it("뒷말만 고침", {"file": G, "old": " 늘 확인한다.", "new": ""})])
         code, out, md = self.proposal()
         self.assertEqual(code, 0, out)
-        self.assertNotIn("먼저 보세요", md)
+        self.assertNotIn("확인할 것", md)
 
     def test_lines_of_the_frozen_copy_stand_for_their_text(self):
         self.items([it("줄 번호로 지움", {"file": G, "lines": [3, 3]}), it("줄 번호로 고침", {"file": G, "lines": [4], "new": "- 쉬운 말로 쓴다."})])
@@ -305,7 +305,7 @@ class Proposal(Env):
                     it("고쳐 쓰며 금지 더함", {"file": GO, "old": "계획된 단계는 묻지 않고 진행한다.", "new": "계획된 단계는 묻지 않고 진행한다.\nmain에만 push한다."})])
         code, out, md = self.proposal()
         self.assertEqual(code, 0, out)
-        top, rest = md.index("먼저 보세요"), md.index("나머지 항목")
+        top, rest = md.index("확인할 것"), md.index("나머지 항목")
         self.assertTrue(top < md.index("규칙 더함") < rest, "an added ban rule is on top")
         self.assertTrue(top < md.index("고쳐 쓰며 금지 더함") < rest)
         self.assertGreater(md.index("평범한 고침"), rest)
@@ -335,6 +335,109 @@ class Proposal(Env):
         self.items([it("메모리 지움", {"file": GO, "delete": True})])
         self.proposal()
         self.assertIn("go.md", open(os.path.join(self.run_dir, "draft", "config", MEM, "MEMORY.md")).read())
+
+    def add(self, rel, text):
+        write(os.path.join(self.run_dir, "snap", rel), text)
+        snap = json.load(open(os.path.join(self.run_dir, "snap.json")))
+        snap[rel] = dict(snap[GO])
+        json.dump(snap, open(os.path.join(self.run_dir, "snap.json"), "w"))
+
+    MOVED = ("질문에는 답만 한다.\n**Why:** 질문은 지시가 아니다().\n**How to apply:** 편집하지 않는다.\n"
+             "**How to apply:** 순서를 지킨다.\n짧은 확인은 논블로킹 명령으로.의 짝이다.\n1. 하나\n2. 둘\n4. 넷\n3. 셋\n")
+
+    def test_a_move_out_of_memory_deletes_the_memory_file_or_says_why(self):
+        """10th run, item 27: lines moved to the global file were cut out of nine memory files that stayed behind."""
+        m1 = "config/" + MEM + "/answer-only.md"
+        self.add(m1, "---\nname: answer-only\ndescription: d\n---\n질문에는 답만 한다.\n남는 줄\n")
+        self.items([it("전역으로 옮김", {"file": G, "append": "- 질문에는 답만 한다."}, {"file": m1, "old": "질문에는 답만 한다.\n", "new": ""})])
+        code, out, _ = self.proposal()
+        self.assertEqual(code, 2, out)
+        self.assertIn("item 1: moves text out of " + m1 + " but keeps the file", out)
+        other = "config/" + MEM + "/other.md"
+        self.add(other, "---\nname: other\ndescription: o\n---\n관련: [[answer-only]] 참고\n")
+        self.items([it("전역으로 옮김", {"file": G, "append": "- 질문에는 답만 한다."}, {"file": m1, "delete": True},
+                       {"file": other, "old": " [[answer-only]]", "new": ""})])
+        code, out, _ = self.proposal()
+        self.assertNotIn("but keeps the file", out, "fixing a link inline in another file is not a move")
+        self.items([it("전역으로 옮김", {"file": G, "append": "- 질문에는 답만 한다."}, {"file": m1, "old": "질문에는 답만 한다.\n", "new": ""})])
+        items = json.load(open(os.path.join(self.run_dir, "items.json")))
+        items[0]["keep_reason"] = "남는 줄은 이 레포 전용이다"
+        self.items(items)
+        code, out, md = self.proposal()
+        self.assertEqual(code, 0, out)
+        self.assertIn("남김 이유: 남는 줄은 이 레포 전용이다", md)
+
+    def test_moved_text_that_broke_apart_is_a_new_error(self):
+        """10th run, item 27: links stripped to «()», «.의», a «How to apply:» without its rule, lists numbered 1 2 4 3."""
+        m1 = "config/" + MEM + "/answer-only.md"
+        self.add(m1, "---\nname: answer-only\ndescription: d\n---\n질문에는 답만 한다.\n**Why:** 질문은 지시가 아니다([[go]]).\n")
+        self.items([it("전역으로 옮김", {"file": G, "append": self.MOVED}, {"file": m1, "delete": True})])
+        code, out, md = self.proposal()
+        self.assertEqual(code, 0, out)
+        for k in ("empty brackets", "starts with «의»", "«How to apply:» right after another", "numbered list jumps 2 → 4", "numbered list jumps 4 → 3"):
+            self.assertIn(k, out, k)
+        good = ("질문에는 답만 한다.\n**Why:** 질문은 지시가 아니다.\n**How to apply:** 편집하지 않는다.\n보고는 결론 먼저 한다.\n"
+                "**How to apply:** 순서를 지킨다.\n1. 하나\n2. 둘\n3. 셋\n4. 넷\n")
+        self.items([it("전역으로 옮김", {"file": G, "append": good}, {"file": m1, "delete": True})])
+        code, out, md = self.proposal()
+        self.assertIn("new errors 0", out, "whole sentences, link text kept, numbers in order")
+
+    def test_a_cut_link_with_a_space_after_the_period_is_caught(self):
+        self.items([it("옮김", {"file": G, "append": "- 짧은 확인은 논블로킹으로 한다. 를 보라.\n의 규칙과 한 쌍이다.\n"})])
+        code, out, _ = self.proposal()
+        self.assertEqual(out.count("a sentence starts with"), 2, out)
+
+    def test_a_conflict_drop_left_elsewhere_in_the_file_is_refused(self):
+        write(os.path.join(self.run_dir, "snap", G), "# rules\n\n- 큰 작업은 패널로 돌린다.\n- 위험하면 패널로 돌린다.\n")
+        one = it("한쪽만", {"file": G, "lines": [3]})
+        one["conflict"] = {"keep": "메모리 쪽", "drop": "패널로 돌린다"}
+        self.items([one])
+        code, out, _ = self.proposal()
+        self.assertIn("item 1: a conflict item removes its «drop» side", out, "the other line still says it")
+
+    def test_a_deleted_list_line_leaves_no_gap_in_the_numbers(self):
+        """10th run: planner.md lost its «2.» line and kept 1 3 4 5."""
+        self.add("config/agents/steps.md", "---\nname: steps\ndescription: s\n---\n1. 가정을 적는다.\n2. 모두 제시한다.\n3. 기준을 정한다.\n")
+        self.items([it("2번 지움", {"file": "config/agents/steps.md", "old": "2. 모두 제시한다.\n", "new": ""})])
+        code, out, _ = self.proposal()
+        self.assertIn("numbered list jumps 1 → 3", out)
+        self.items([it("2번 지우고 번호 다시", {"file": "config/agents/steps.md", "old": "2. 모두 제시한다.\n3. 기준", "new": "2. 기준"})])
+        code, out, _ = self.proposal()
+        self.assertIn("new errors 0", out)
+
+    def test_an_index_still_over_the_limit_gets_a_per_line_budget(self):
+        """10th run: after the deletes the index still left 34 lines unread and no line was rewritten."""
+        idx = "config/" + MEM + "/MEMORY.md"
+        lines = "".join(f"- [t{i}](t{i}.md) — {'아주 긴 설명이 계속 이어진다 ' * 6}{i}\n" for i in range(150))
+        write(os.path.join(self.run_dir, "snap", idx), lines)
+        self.items([it("메모리 지움", {"file": GO, "delete": True})])
+        code, out, _ = self.proposal()
+        self.assertEqual(code, 0, out)
+        self.assertIn("index plan", out)
+        plan = open(os.path.join(self.run_dir, "index-plan.md")).read()
+        self.assertRegex(plan, r"줄마다 \d+바이트 아래")
+        self.assertIn("| 1 |", plan, "lines are named by their line in the frozen copy, for a «lines» change")
+
+    def test_a_conflict_item_names_the_side_it_keeps_and_removes_the_other(self):
+        """10th run (A12): two verification defaults; the fix rewrote one and both stayed."""
+        write(os.path.join(self.run_dir, "snap", G), "# rules\n\n- 큰 작업은 패널로 돌릴까요? 라고 묻는다.\n- 설명은 쉽게 한다.\n")
+        both = it("검증 규모 하나로", {"file": G, "old": "- 큰 작업은 패널로 돌릴까요? 라고 묻는다.", "new": "- 큰 작업은 승인된 규모로 패널로 돌릴까요? 라고 묻는다."})
+        both["conflict"] = {"keep": "M1/verify-size.md:11 «포크 3»", "drop": "패널로 돌릴까요?"}
+        self.items([both])
+        code, out, _ = self.proposal()
+        self.assertEqual(code, 2, out)
+        self.assertIn("item 1: a conflict item removes its «drop» side", out)
+        one = it("검증 규모 하나로", {"file": G, "lines": [3]})
+        one["conflict"] = {"keep": "M1/verify-size.md:11 «포크 3»", "drop": "패널로 돌릴까요?"}
+        self.items([it("평범", {"file": G, "lines": [4], "new": "- 쉬운 말로 쓴다."}), one])
+        code, out, md = self.proposal()
+        self.assertEqual(code, 0, out)
+        self.assertLess(md.index("확인할 것"), md.index("검증 규모 하나로"))
+        self.assertLess(md.index("검증 규모 하나로"), md.index("나머지 항목"))
+        self.assertIn("남길 쪽: M1/verify-size.md:11 «포크 3» · 지울 쪽: «패널로 돌릴까요?»", md)
+        self.items([dict(one, conflict={"keep": "", "drop": "x"})])
+        code, out, _ = self.proposal()
+        self.assertIn("item 1: a conflict item names «keep» and «drop»", out)
 
     def test_bad_items_are_refused_with_the_reason(self):
         write(os.path.join(self.run_dir, "snap", G), "# rules\n\n- 같은 줄\n- 같은 줄\n")

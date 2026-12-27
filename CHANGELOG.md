@@ -53,6 +53,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files and the undo command. Mirror and re-audit are optional, asked once with their estimates (API prices).
   Tenth paid run on the same copy, mirror and re-audit on: real config unchanged, the copy not broken (new lint errors 0,
   broken links 7 → 0), 14 of 15 found, base usage $3.84 ($5.58 with mirror and re-audit), 11 fully and 3 partly fixed.
+  After the tenth run (free tests only): text a fix moved or cut is checked for the shapes it left (empty brackets, a
+  sentence starting with a particle, an orphaned «How to apply:», a numbered list that skips), counted only where the
+  draft has more of them than the frozen copy; a move out of memory deletes the memory file or says why it stays; an
+  index still over 80% gets a per-line byte budget for the conductor's rewrite item; conflict items name the side kept
+  and the side dropped, the dropped side must be gone, and they are listed on top with ban-line changes; the «needs
+  body» re-read is an optional, capped step asked at the start.
 
 ### Changed
 

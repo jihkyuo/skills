@@ -4,8 +4,9 @@
   start   --harness H [--copy ROOT] [--parent DIR ...] [--run RUN]   run folder, prompt bytes, own messages, repo candidates
   prepare --run RUN [--exclude PATH ...]                            decide, scan, hooks, contexts, frozen copy, docs and
                                                                     limits, machine checks, triage, units, cost estimate
-  audit   --run RUN --budget USD [--model M] [--max S]              launch the units, wait, findings -> RUN/findings.md
+  audit   --run RUN --budget USD [--model M] [--bodies] [--max S]   launch the units, wait, findings -> RUN/findings.md
   wait    --run RUN [--max S]                                       keep waiting after exit 3 (then the same tail)
+  bodies  --run RUN [--model M]                                     (optional) re-read the «본문 필요» memory whole, capped
   propose --run RUN                                                 items.json -> draft, machine check, RUN/proposal.md
   apply   --run RUN --approve 전부|1,3|안함                          backup, write the approved items only, changed files + restore
   reaudit --run RUN [--model M] [--reaudit-usd N] [--max S]         (optional) one official runner over what changed
@@ -217,8 +218,13 @@ def prepare(a):
     est_audit = sum(p["estimate"] for p in plan)
     est_re = plan[0]["estimate"] if plan else 0
     est_m = c.get("mirror_estimate")
+    rubric_b = os.path.getsize(os.path.join(SK, "references", "audit-rubric.md"))
+    est_b = estimate(loc, "rubric", rubric_b + loc.get("estimate", {}).get("body_pass_max_bytes", 60000))
+    c["bodies_cap"] = cap_of(est_b)
+    save_cfg(run, c)
     print(f"ask once (usage at API prices — on a subscription it only uses the plan's limit): base audit ~${est_audit:.2f} "
           f"(caps ${sum(p['cap'] for p in plan):.1f}). Optional — turn on? re-audit after the fix ~${est_re:.2f} (cap ${cap_of(est_re):.1f})"
+          + f" · body re-read of memory the gap check could not judge (at most ~${est_b}, cap ${cap_of(est_b)})"
           + (f" · mirror (awards + gallery post) ~${est_m}" if est_m is not None else ""))
     print(f"scope now {st['scope']} (units not run yet count as gaps); gaps besides units: "
           + str(sum(1 for g in st["gaps"] if g.get("source") != "runner")))
@@ -298,7 +304,7 @@ def audit(a):
     if code:
         return code
     c = cfg(run)
-    c.update(phase="audit", model=a.model)
+    c.update(phase="audit", model=a.model, bodies=bool(a.bodies or c.get("bodies")))
     save_cfg(run, c)
     return wait(a)
 
@@ -306,12 +312,8 @@ def audit(a):
 BODY_PASS = "## 본문 전체로 다시 보는 두 번째 점검"
 
 
-def body_pass(run, model):
-    """Second gap pass, once: the files the first pass could judge only with their body («본문 필요»), whole this time.
-    Files with a finished-work signal first, then the rest, up to the harness byte cap; those left over stay «unread»."""
-    us = json.load(open(os.path.join(run, "units.json")))
-    if any(u["id"] == "U2b" for u in us):
-        return False
+def body_needed(run):
+    """Memory files a gap runner could not judge without their body («본문 필요»)."""
     snap = json.load(open(os.path.join(run, "snap.json")))
     by_name = {}
     for rel, m in snap.items():
@@ -325,7 +327,16 @@ def body_pass(run, model):
             if re.search(r"본문\s*(이\s*)?(필요|확인)", ln):
                 for name in set(re.findall(r"[\w.-]+\.md", ln)):
                     need += by_name.get(name, [])[:1] if len(by_name.get(name, [])) == 1 else []
-    need = sorted(set(need))
+    return sorted(set(need))
+
+
+def body_pass(run, model):
+    """Optional second gap pass, once: the «본문 필요» files, whole this time. Files with a finished-work signal first,
+    then the rest, up to the harness byte cap; those left over stay «unread»."""
+    us = json.load(open(os.path.join(run, "units.json")))
+    if any(u["id"] == "U2b" for u in us):
+        return False
+    need = body_needed(run)
     if not need:
         return False
     tri_p = os.path.join(run, "triage.json")
@@ -369,11 +380,32 @@ def wait(a):
     if wait_units(run, a.max) == 3:
         print(f"runners still running — run: python3 {os.path.abspath(__file__)} wait --run {run}")
         return 3
-    if cfg(run).get("phase", "audit") == "audit" and body_pass(run, getattr(a, "model", None) or cfg(run).get("model")):
+    c = cfg(run)
+    if c.get("phase", "audit") == "audit" and c.get("bodies") and body_pass(run, getattr(a, "model", None) or c.get("model")):
         if wait_units(run, a.max) == 3:
             print(f"runners still running — run: python3 {os.path.abspath(__file__)} wait --run {run}")
             return 3
-    return tail(run, cfg(run).get("phase", "audit"))
+    if c.get("phase", "audit") == "audit" and not c.get("bodies"):
+        need = body_needed(run)
+        if need:
+            print(f"{len(need)} files said «본문 필요» — not re-read (optional, at most ${c.get('bodies_cap', '?')}): "
+                  f"python3 {os.path.abspath(__file__)} bodies --run {run}")
+    return tail(run, c.get("phase", "audit"))
+
+
+def bodies(a):
+    """Turn the optional body re-read on (after the audit, or before it) and run it."""
+    c = cfg(a.run)
+    c["bodies"] = True
+    save_cfg(a.run, c)
+    if c.get("phase") != "audit":
+        print("body re-read is on — it runs at the end of steps.py audit")
+        return 0
+    if any(u["id"] == "U2b" for u in json.load(open(os.path.join(a.run, "units.json")))):
+        print("body re-read already ran — its result is in findings.md")
+    elif not body_pass(a.run, a.model or c.get("model")):
+        print("nothing to re-read")
+    return wait(a)
 
 
 # ---------------------------------------------------------------------------- propose / apply
@@ -609,7 +641,9 @@ def main():
     x = s.add_parser("confirm-links"); x.add_argument("--run", required=True); x.add_argument("--link", action="append", required=True)
     x = s.add_parser("audit"); x.add_argument("--run", required=True); x.add_argument("--budget", type=float, required=True)
     x.add_argument("--model"); x.add_argument("--max", type=int, default=540)
+    x.add_argument("--bodies", action="store_true", help="also the optional body re-read («본문 필요» files)")
     x = s.add_parser("wait"); x.add_argument("--run", required=True); x.add_argument("--max", type=int, default=540)
+    x = s.add_parser("bodies"); x.add_argument("--run", required=True); x.add_argument("--model"); x.add_argument("--max", type=int, default=540)
     x = s.add_parser("propose"); x.add_argument("--run", required=True)
     x = s.add_parser("apply"); x.add_argument("--run", required=True); x.add_argument("--approve", required=True)
     x = s.add_parser("reaudit"); x.add_argument("--run", required=True); x.add_argument("--model"); x.add_argument("--reaudit-usd", type=float)
@@ -622,7 +656,7 @@ def main():
     a = p.parse_args()
     if a.cmd != "start":
         a.run = os.path.abspath(os.path.expanduser(a.run))
-    return {"start": start, "prepare": prepare, "confirm-links": confirm_links, "audit": audit, "wait": wait, "propose": propose, "apply": apply, "reaudit": reaudit,
+    return {"start": start, "prepare": prepare, "confirm-links": confirm_links, "audit": audit, "wait": wait, "bodies": bodies, "propose": propose, "apply": apply, "reaudit": reaudit,
             "mirror-plan": mirror_plan, "mirror": mirror, "cost": cost, "clean": clean}[a.cmd](a)
 
 

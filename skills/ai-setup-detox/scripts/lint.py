@@ -5,13 +5,15 @@
   compare BEFORE.json AFTER.json
 
 errors:   memory index over the limit (lines never read) or over 80% of it · broken [[links]] / (links.md) / @imports
-          · names of deleted files left as plain text (needs --baseline) · working phrases · empty or heading-like
+          · names of deleted files left as plain text (needs --baseline) · new cut shapes: empty brackets, a sentence
+          starting with a particle, an orphaned «How to apply:», a numbered list that skips (needs --baseline) · working phrases · empty or heading-like
           description · index line cut with an ellipsis
 warnings: topic file missing from the index · pressure words · finished-work signals · index line that may end mid-sentence
 candidates (for the model to judge): opposite pairs inside one context · capability mismatch in agent contexts
           · main-session rules inherited by agents · skill-vs-skill pairs (potential unless used together)
 """
 import argparse
+import collections
 import datetime
 import json
 import os
@@ -26,6 +28,40 @@ INDEX_DESC = re.compile(r"^\s*[-*] \[[^\]]+\]\(([^)#\s]+)\)\s*(?:[—-]\s*(.*))?
 
 
 flips = common.flips
+LABEL = re.compile(r"^\s*(?:[-*]\s+)?\**\s*(How to apply|Why)\s*:\s*\**\s*(.*)$", re.I)
+
+
+def fragments(text):
+    """Shapes that cut or moved text leaves behind: (line, message). Compared against the frozen copy, so only new ones count."""
+    out, fence, last_label, nums = [], False, None, {}
+    for i, ln in enumerate(text.splitlines(), 1):
+        if ln.lstrip().startswith("```"):
+            fence = not fence
+            continue
+        if fence:
+            continue
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            last_label, nums = None, {}
+            continue
+        bare = re.sub(r"`[^`]*`", "", ln)
+        if re.search(r"\(\s*\)|（\s*）", bare):
+            out.append((i, "empty brackets — a link was cut out; keep its words or move the whole sentence"))
+        m = re.search(r"(?:[.!?。]\s*|^\s*(?:[-*]\s+)?)(의|와|과|를|을|로|에서)\s", bare)
+        if m:
+            out.append((i, f"a sentence starts with «{m.group(1)}» — a link was cut out of it"))
+        lab = LABEL.match(ln)
+        if lab and not lab.group(2).strip(" *"):
+            out.append((i, f"«{lab.group(1)}:» with no text after it"))
+        elif lab and last_label == lab.group(1).lower():
+            out.append((i, f"«{lab.group(1)}:» right after another one — the rule it belongs to is missing"))
+        last_label = lab.group(1).lower() if lab else None
+        n = re.match(r"^(\s*)(\d+)\.\s", ln)
+        if n:
+            ind, k = len(n.group(1)), int(n.group(2))
+            if k != 1 and ind in nums and k != nums[ind] + 1:
+                out.append((i, f"numbered list jumps {nums[ind]} → {k} — renumber it"))
+            nums[ind] = k
+    return out
 
 
 def md_files(root):
@@ -83,6 +119,16 @@ def check(a):
                 lost = flips(was, pat["flip_classes"]) - flips(now, pat["flip_classes"])
                 if lost:
                     errors.append(f"{r}:{i}: index description lost {sorted(lost)} («{was[:60]}» → «{now[:60]}») — keep the ban, limit or scope")
+    if a.baseline:  # broken shapes count only where the draft has more of them than the frozen copy
+        for r, text in texts.items():
+            bp = os.path.join(a.baseline, r)
+            base = collections.Counter(msg for _, msg in fragments(open(bp, encoding="utf-8", errors="replace").read())) \
+                if os.path.exists(bp) else collections.Counter()
+            for i, msg in fragments(text):
+                if base[msg] > 0:
+                    base[msg] -= 1
+                else:
+                    errors.append(f"{r}:{i}: {msg}")
     for r, text in texts.items():
         lines = text.splitlines()
         stats["total_bytes"] += len(text.encode("utf-8"))

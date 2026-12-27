@@ -214,9 +214,10 @@ SKILL.md의 «무엇»을 Claude Code에서 «어떻게» 하는지. `SK` = 이 
 SK=<스킬 폴더>; H=$SK/references/harness-claude-code.md; S="python3 $SK/scripts/steps.py"
 $S start --harness $H [--copy <사본 폴더>] [--parent <상위 폴더> ...]   # RUN=…·레포 후보
 $S prepare --run $RUN [--exclude <뺄 후보> ...]                       # 실행 단위·추정·상한 + «켤까요?»(거울·재점검)
-$S audit --run $RUN --budget <USD>                                    # 실행자 띄우고 기다림 → RUN/findings.md
+$S audit --run $RUN --budget <USD> [--bodies]                         # 실행자 띄우고 기다림 → RUN/findings.md (--bodies: 본문 다시 보기를 켰을 때)
+$S bodies --run $RUN                                                  # 본문 다시 보기를 나중에 켤 때(«본문 필요» 파일만, 상한 있음)
 $S wait --run $RUN                                                    # audit·reaudit·mirror가 exit 3이면
-$S propose --run $RUN                                                 # RUN/items.json → 초안·기계 검사·RUN/proposal.md
+$S propose --run $RUN                                                 # RUN/items.json → 초안·기계 검사·RUN/proposal.md (+ 목차가 넘으면 RUN/index-plan.md)
 $S apply --run $RUN --approve "<사용자 답: 전부 | 1, 3 | 안 함>"         # 백업·승인한 것만 적용·바뀐 파일·되돌리기 명령
 $S reaudit --run $RUN                                                 # 켰을 때만: 바뀐 것만 실행자 1개
 $S mirror --run $RUN                                                  # 켰을 때만
@@ -245,7 +246,7 @@ python3 $SK/scripts/messages.py count --file $RUN/mirror/messages.jsonl --phrase
 | 거울 | 대화 후보(기본 300줄) + 설정 요약. 두 번째 거울은 첫 거울의 캐시를 읽는다 |
 | 진행 세션 | 사용자의 세션. 돌 때마다 맥락 전체를 다시 읽으므로 왕복 수가 값을 정한다 — 묶음 명령을 쓰는 이유 |
 
-`prepare`의 `ask once` 줄로 기본 점검 추정과, 선택인 거울·재점검 추정을 함께 보이고 «켤까요?»를 묻는다. 예산 = 기본 상한 + 켠 것의 상한. 상한이 모자라 끊긴 단위는 빈틈이 되어 적용을 못 한다는 것도 같이 알린다.
+`prepare`의 `ask once` 줄로 기본 점검 추정과, 선택인 거울·재점검·본문 다시 보기 추정을 함께 보이고 «켤까요?»를 묻는다. 예산 = 기본 상한 + 켠 것의 상한. 상한이 모자라 끊긴 단위는 빈틈이 되어 적용을 못 한다는 것도 같이 알린다.
 
 ## 장면 재현 (5-2)
 
