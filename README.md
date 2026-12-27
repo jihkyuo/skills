@@ -39,7 +39,7 @@ rationale, and the benchmark that proves it are what `design-variant-rounds` car
 | [socratic](skills/socratic/SKILL.md) | Turn ambiguous material (meeting notes, long specs, policies) into structured understanding and a list of gaps through teach → quiz → grade → re-ask dialogue. | any |
 | [orchestration-loop](skills/orchestration-loop/SKILL.md) | Size, assemble, and verify a parallel worker loop for a task of any size. | Orca required |
 | [orca-handoff](skills/orca-handoff/SKILL.md) | Transfer ownership of in-progress work to another agent or worktree with a self-contained handoff. | Orca required |
-| [mirror-checkup](skills/mirror-checkup/SKILL.md) | Audit an agent setup (global and project instructions, own agents and skills, memory, session hooks) without narrowing the scope, change only what the user approves after a backup, and show the effect — opened by two fun "mirror" prompts. Deterministic checks (sources, sentence-level fate, backups) live in scripts. | Claude Code · Codex · chat (adapters) |
+| [ai-setup-detox](skills/ai-setup-detox/SKILL.md) | AI setup detox: audit instructions, memory and skills, change only what the user approves after a backup, and show the effect. The official audit tool covers what every session reads; the skill checks only the gaps, reading just the memory files a script flags. Uses paid runner sessions (measured about $7 for a 180-memory setup with the mirror); the bonus "mirror" prompts run only after the user sees the estimate. | Claude Code · Codex · chat (adapters) |
 
 Skill bodies are written in Korean. The format, scripts, and evals are language-neutral.
 

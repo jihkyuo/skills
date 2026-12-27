@@ -122,3 +122,30 @@ def refresh_unit_gaps(run):
     st["reaudit_gaps"] = after
     save_state(run, st)
     return set_gaps(run, "runner", gaps)
+
+
+def flips(s, classes):
+    """Which meaning classes (negation / only / all) the sentence carries. «금지» → «~하지 않는다» keeps «negation»."""
+    out = set()
+    for name, words in classes.items():
+        for w in words:
+            if w.startswith("re:"):  # a pattern, for forms a plain word cannot tell apart («하지 마라» vs «만든다»)
+                hit = re.search(w[3:], s)
+            else:
+                hit = re.search(r"(?<![A-Za-z])" + re.escape(w) + r"(?![A-Za-z])", s, re.I) if re.match(r"[A-Za-z]", w) else w in s
+            if hit:
+                out.add(name)
+                break
+    return out
+
+
+def out_text(path):
+    """The text a runner answered (the «result» of its JSON), or the raw file."""
+    raw = open(path, encoding="utf-8", errors="replace").read()
+    try:
+        d = json.loads(raw[raw.find("{"):])
+        if isinstance(d, dict) and "result" in d:
+            return d["result"]
+    except ValueError:
+        pass
+    return raw
